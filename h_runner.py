@@ -4,6 +4,8 @@ import httpx
 
 BASE = os.environ.get("HAI_BASE_URL", "https://agp.eu.hcompany.ai/api/v2").rstrip("/")
 AGENT = os.environ.get("HAI_AGENT", "h/web-surfer-flash")
+STRONG_AGENT = "h/web-surfer-pro"  # used for retries
+STALL_SECONDS = 75  # no new agent step for this long while "running" = stuck (e.g. a reply loop) -> give up early
 TERMINAL = {"completed", "failed", "timed_out", "interrupted", "idle"}
 
 
@@ -11,9 +13,9 @@ def _h():
     return {"Authorization": f"Bearer {os.environ['HAI_API_KEY']}", "Content-Type": "application/json"}
 
 
-def start(prompt: str, keep_alive: int = 0) -> dict:
+def start(prompt: str, keep_alive: int = 0, agent: str = "") -> dict:
     """keep_alive > 0: the session goes 'idle' after replying and waits that many seconds for a follow-up message."""
-    body = {"agent": AGENT, "messages": prompt}
+    body = {"agent": agent or AGENT, "messages": prompt}
     if keep_alive:
         body["idle_timeout_s"] = keep_alive
     r = httpx.post(f"{BASE}/sessions", headers=_h(), timeout=30, json=body)
@@ -28,20 +30,39 @@ def send(session_id: str, message: str) -> None:
     r.raise_for_status()
 
 
-def next_turn(session_id: str, prev_answer: str, max_seconds: int = 300) -> dict:
-    """After send(): wait until the agent has produced a new answer and is idle (or finished)."""
-    t0 = time.time()
+def _poll(session_id: str, finished, max_seconds: int, on_tick=None) -> dict:
+    """Poll until finished(state, full) is true, the session ends, or it stalls (no new step for STALL_SECONDS)."""
+    t0 = last_change = time.time()
+    last_steps, stalled = None, False
     while time.time() - t0 < max_seconds:
         time.sleep(3)
-        full = httpx.get(f"{BASE}/sessions/{session_id}", headers=_h(), timeout=30).json()
-        state = full.get("status")
-        state = state.get("status") if isinstance(state, dict) else state
+        st = httpx.get(f"{BASE}/sessions/{session_id}/status", headers=_h(), timeout=30).json()
+        state = st.get("status") if isinstance(st, dict) else str(st)
+        steps = st.get("steps") if isinstance(st, dict) else None
+        if on_tick:
+            on_tick(state)
+        if steps != last_steps:
+            last_steps, last_change = steps, time.time()
         if state in ("failed", "timed_out", "interrupted"):
             break
-        if state in ("idle", "completed") and answer_of(full) and answer_of(full) != prev_answer:
+        if state in ("idle", "completed"):
+            full = httpx.get(f"{BASE}/sessions/{session_id}", headers=_h(), timeout=30).json()
+            if finished(state, full):
+                full["_seconds"] = round(time.time() - t0, 1)
+                return full
+        if state == "running" and time.time() - last_change > STALL_SECONDS:
+            stalled = True
+            close(session_id)
             break
+    full = httpx.get(f"{BASE}/sessions/{session_id}", headers=_h(), timeout=30).json()
     full["_seconds"] = round(time.time() - t0, 1)
+    full["_stalled"] = stalled
     return full
+
+
+def next_turn(session_id: str, prev_answer: str, max_seconds: int = 300) -> dict:
+    """After send(): wait until the agent has produced a NEW answer."""
+    return _poll(session_id, lambda s, f: bool(answer_of(f)) and answer_of(f) != prev_answer, max_seconds)
 
 
 def close(session_id: str) -> None:
@@ -52,18 +73,7 @@ def close(session_id: str) -> None:
 
 
 def wait(session_id: str, max_seconds: int = 300, on_tick=None) -> dict:
-    t0 = time.time()
-    while time.time() - t0 < max_seconds:
-        time.sleep(3)
-        st = httpx.get(f"{BASE}/sessions/{session_id}/status", headers=_h(), timeout=30).json()
-        state = st.get("status") if isinstance(st, dict) else str(st)
-        if on_tick:
-            on_tick(state)
-        if state in TERMINAL:
-            break
-    full = httpx.get(f"{BASE}/sessions/{session_id}", headers=_h(), timeout=30).json()
-    full["_seconds"] = round(time.time() - t0, 1)
-    return full
+    return _poll(session_id, lambda s, f: True, max_seconds, on_tick)
 
 
 def answer_of(full: dict) -> str:

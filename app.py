@@ -265,8 +265,8 @@ def get_task(tid):
         return c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
 
 
-def doer_prompt(t, d, extra=""):
-    route = memory.get_route(SITE, t["type"])
+def doer_prompt(t, d, extra="", use_memory=True):
+    route = memory.get_route(SITE, t["type"]) if use_memory else None
     if route and route[1]:
         hint = f" From memory: the page you need is at {route[1]} . Open that address directly instead of clicking through the menus."
     elif route:
@@ -288,14 +288,14 @@ def doer_prompt(t, d, extra=""):
             "You are acting for a caller on the phone, and you will get follow-up messages in this same conversation. "
             "The ONLY facts you know are the ones listed above. Any other question on the form (yes/no, radio buttons, dates, choices) "
             "is unknown, even if one option seems obvious: never pick an option yourself and never assume 'No'. "
-            "Rule 1: when the form asks any question whose answer is not in the facts above, STOP before answering it and reply with exactly three lines: "
-            "NEEDS_INPUT: <the exact question, followed by the options shown, if any>, "
-            "PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '>, "
-            "and URL: <the full web address of the first page of the form>. "
+            "Rule 1: when the form asks any question whose answer is not in the facts above, STOP before answering it and reply with exactly one line: "
+            "NEEDS_INPUT: <the exact question, followed by the options shown, if any>. "
             "Buttons labelled 'Continue' or 'Next' are not final: press them and keep going. "
             "Rule 2: only on the LAST page, when every question on every page is answered and the remaining button would send the request "
             "(for example 'Submit' or 'Submit report'), do NOT press it yet. STOP and reply with exactly three lines: "
-            "CONFIRM: <one plain sentence summarising everything you entered>, PATH: <as above> and URL: <as above>. "
+            "CONFIRM: <one plain sentence summarising everything you entered>, "
+            "PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '> and "
+            "URL: <the full web address of the first page of the form>. "
             "Rule 3: only when a message tells you the caller confirmed, press submit and reply with exactly one line: REFERENCE: <reference number>."), bool(route)
 
 
@@ -305,8 +305,8 @@ LABELS = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed b
           "street_light": "Report a broken street light", "fly_tipping": "Report fly-tipping", "bulky_waste": "Book a bulky waste collection"}
 
 
-def run_h(tid, prompt, field, keep_alive=0):
-    s = H.start(prompt, keep_alive=keep_alive)
+def run_h(tid, prompt, field, keep_alive=0, agent=""):
+    s = H.start(prompt, keep_alive=keep_alive, agent=agent)
     upd(tid, **{field: s["id"]}, view_url=s.get("agent_view_url"))
     full = H.wait(s["id"])
     t = get_task(tid)
@@ -347,10 +347,16 @@ def handoff(tid, why):
     upd(tid, status="failed", step="handed to volunteer", error=why, finished_at=time.time())
 
 
+def useful(t, p):
+    """Did the agent come back with something we can act on?"""
+    return bool(p["next"]) if t["type"] == "bin_day" else bool(p.get("needs_input") or p.get("confirm") or p.get("reference"))
+
+
 def run_task(tid):
     try:
         t = get_task(tid)
         d = json.loads(t["details_json"])
+        keep = 0 if t["type"] == "bin_day" else 300
         where = ", ".join(x for x in (d.get("house_number"), d.get("street"), d.get("postcode")) if x)
         event(tid, "start", f"Request: {LABELS.get(t['type'], t['type'])} for {where}")
         upd(tid, step="opening the council website")
@@ -359,11 +365,20 @@ def run_task(tid):
         event(tid, "memory" if used else "info", "Memory: I know this website, going straight to the form" if used
               else "First visit to this website: the agent will explore the menus")
         event(tid, "web", "H agent is opening the council website")
-        ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=0 if t["type"] == "bin_day" else 300)
+        ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=keep)
+
+        # Retry 1: the first attempt came back empty-handed -> one fresh agent (and drop the remembered route, it may be stale)
+        if not useful(t, p):
+            H.close(get_task(tid)["h_doer_session"])
+            event(tid, "retry", "First attempt " + ("got stuck" if get_task(tid)["step"] else "didn't finish") +
+                  ". Retrying once with a fresh, stronger agent" + (", ignoring the remembered route" if used else ""))
+            upd(tid, step="retrying with a fresh agent")
+            prompt, _ = doer_prompt(t, d, use_memory=False)
+            ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=keep, agent=H.STRONG_AGENT)
+            if not useful(t, p):
+                return handoff(tid, f"Two attempts failed. Agent said: {ans[:200]}")
 
         if t["type"] == "bin_day":
-            if not p["next"]:
-                return handoff(tid, f"No collection days found. Agent said: {ans[:200]}")
             if p.get("path"):
                 memory.save_route(SITE, "bin_day", p["path"], p.get("url", ""))
             event(tid, "ok", "Found the collection days")
@@ -372,47 +387,76 @@ def run_task(tid):
             event(tid, "done", "Done")
             return upd(tid, status="done", step="done", result="; ".join(p["next"]), path=p.get("path"), finished_at=time.time())
 
-        sid = get_task(tid)["h_doer_session"]
-        for _ in range(5):  # the same agent keeps going: questions, then confirmation, then submit
+        st = {"sid": get_task(tid)["h_doer_session"], "known": [], "confirmed": False}
+
+        def cont(ans_prev, message):
+            """Continue the same agent. If that session is lost or comes back empty, restart a fresh agent that
+            already knows every answer the caller gave (Retry 2)."""
+            try:
+                ans2, p2 = continue_h(tid, st["sid"], ans_prev, message)
+                if useful(t, p2):
+                    return ans2, p2
+                why = "came back without a result"
+            except Exception as e:  # e.g. session interrupted, 409/429
+                log.warning("continue failed: %s", e)
+                why = "lost its browser session"
+            H.close(st["sid"])
+            event(tid, "retry", f"The agent {why}. Restarting with a fresh agent that already knows your answers")
+            upd(tid, step="restarting with a fresh agent that knows your answers")
+            facts = " ".join(f"The caller's answer to '{q}' is: {ans_}." for q, ans_ in st["known"])
+            if st["confirmed"]:
+                facts += " The caller has already confirmed: when the form is complete, press submit straight away and reply REFERENCE: <reference number>."
+            ans2, p2 = run_h(tid, doer_prompt(t, d, extra=facts)[0], "h_doer_session", keep_alive=300, agent=H.STRONG_AGENT)
+            st["sid"] = get_task(tid)["h_doer_session"]
+            return ans2, p2
+
+        for _ in range(6):  # the same agent keeps going: questions, then confirmation, then submit
             if p.get("path"):
                 memory.save_route(SITE, t["type"], p["path"], p.get("url", ""))
             if p.get("needs_input"):
                 event(tid, "ask", f"Agent paused. Asking you: {p['needs_input']}")
                 a_ = ask_caller(tid, p["needs_input"])
                 if not a_:
-                    H.close(sid)
+                    H.close(st["sid"])
                     return handoff(tid, "Caller did not answer the question")
+                st["known"].append((p["needs_input"], a_))
                 upd(tid, status="working", step="continuing in the same browser with your answer")
                 event(tid, "web", "H agent continues in the same browser with your answer")
-                ans, p = continue_h(tid, sid, ans, f"The caller's answer to '{p['needs_input']}' is: {a_}. Select it and continue, following the same rules.")
+                ans, p = cont(ans, f"The caller's answer to '{p['needs_input']}' is: {a_}. Select it and continue, following the same rules. Remember Rule 2: before the final submit button, stop and reply CONFIRM.")
             elif p.get("confirm"):
                 event(tid, "ask", f"Agent filled in the form and is asking you to confirm: {p['confirm']}")
                 a_ = ask_caller(tid, f"I've filled in the form: {p['confirm']} Shall I submit it?")
                 if not a_:
-                    H.close(sid)
+                    H.close(st["sid"])
                     return handoff(tid, "Caller did not confirm")
                 if not any(w in a_.lower() for w in YES):
-                    H.close(sid)
+                    H.close(st["sid"])
                     event(tid, "info", "You chose not to submit. Nothing was sent")
                     event(tid, "done", "Done")
                     return upd(tid, status="done", step="done", result="Not submitted, at the caller's request", finished_at=time.time())
+                st["confirmed"] = True
                 upd(tid, status="working", step="submitting the form you approved")
                 event(tid, "web", "H agent continues in the same browser: you confirmed, submitting now")
-                ans, p = continue_h(tid, sid, ans, "The caller confirmed. Press the final submit button now and reply with exactly one line: REFERENCE: <reference number>.")
+                ans, p = cont(ans, "The caller confirmed. Press the final submit button now and reply with exactly one line: REFERENCE: <reference number>.")
             else:
                 break
-        H.close(sid)
+        H.close(st["sid"])
 
         if not p.get("reference"):
             return handoff(tid, f"No reference returned. Agent said: {ans[:200]}")
         ref = p["reference"].split()[0].strip(".,")
         event(tid, "ok", f"Form submitted. Reference {ref}")
         upd(tid, reference=ref, path=p.get("path"), step="handing over to a second agent to double-check the report")
+        check_prompt = (f"Go to {base_url()}/elmfield/track. Enter reference {ref} exactly and check its status. "
+                        "Reply only: VERIFIED: <the status text shown> or NOT_FOUND.")
         event(tid, "check", "Second H agent is independently checking the reference")
-        cans, cp = run_h(tid, f"Go to {base_url()}/elmfield/track. Enter reference {ref} and check its status. "
-                              "Reply only: VERIFIED: <the status text shown> or NOT_FOUND.", "h_checker_session")
+        cans, cp = run_h(tid, check_prompt, "h_checker_session")
+        # Retry 3: the checker can mistype or time out -> check once more before giving up
         if not cp.get("verified") or cp["not_found"]:
-            return handoff(tid, f"Checker could not verify {ref}: {cans[:200]}")
+            event(tid, "retry", "The check didn't confirm it. Checking once more with a fresh agent")
+            cans, cp = run_h(tid, check_prompt, "h_checker_session")
+            if not cp.get("verified") or cp["not_found"]:
+                return handoff(tid, f"Checker could not verify {ref}: {cans[:200]}")
         if p.get("path"):
             memory.save_route(SITE, t["type"], p["path"], p.get("url", ""))
         event(tid, "ok", f"Verified on the council's tracking page: {cp['verified']}")
