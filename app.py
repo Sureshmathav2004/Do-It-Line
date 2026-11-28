@@ -43,6 +43,32 @@ def page(title: str, body: str, council: bool = False, refresh: int = 0) -> HTML
     return HTMLResponse(f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>{meta}<title>{html.escape(title)}</title><style>{CSS}</style></head><body>{head}{body}</body></html>")
 
 
+# ---------------------------------------------------------------- live progress: what page is the agent on?
+STEPS = [  # (method, path prefix, what to tell the caller), most specific first
+    ("POST", "/elmfield/bins/missed/submit", "submitting your report now"),
+    ("POST", "/elmfield/bins/missed/step2", "on the second page of the form"),
+    ("GET", "/elmfield/bins/missed", "on the missed collection form, filling in your details"),
+    ("POST", "/elmfield/bins/day", "reading your collection days"),
+    ("GET", "/elmfield/bins/day", "on the collection day page, typing in your postcode"),
+    ("GET", "/elmfield/bins", "on the Bins and recycling page"),
+    ("", "/elmfield/track", "double-checking your report on the council's tracking page"),
+    ("GET", "/elmfield/", "looking through the council's menus"),
+    ("GET", "/elmfield", "on the council's home page"),
+]
+
+
+@app.middleware("http")
+async def track_progress(request: Request, call_next):
+    p, m = request.url.path, request.method
+    if p.startswith("/elmfield"):
+        for meth, prefix, say in STEPS:
+            if (not meth or meth == m) and (p == prefix or p.startswith(prefix)):
+                with db.conn() as c:  # attribute to the most recent running task (one call at a time in the demo)
+                    c.execute("UPDATE tasks SET step=? WHERE id=(SELECT id FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1)", (say,))
+                break
+    return await call_next(request)
+
+
 # ---------------------------------------------------------------- Elmfield (fictional council site)
 @app.get("/elmfield", response_class=HTMLResponse)
 def elm_home():
@@ -136,7 +162,9 @@ def doer_prompt(t, d, extra=""):
     if t["type"] == "bin_day":
         council = os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield"
         return (f"Go to {council}. Find the bin collection days for postcode {d['postcode']}, house number {d['house_number']}."
-                f"{hint} Reply only with one line per bin: NEXT: <bin type> on <day or date>. Then a final line PATH: <the menu links you clicked, joined by ' > '>."), bool(route)
+                f"{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
+                "Copy the wording from the page; do not convert it into calendar dates. "
+                "Then a final line PATH: <the menu links you clicked, joined by ' > '>."), bool(route)
     return (f"Go to {base_url()}/elmfield. Find how to report a missed bin collection.{hint} "
             f"Fill in Postcode = {d['postcode']}, House number = {d['house_number']}, Bin type = {d.get('bin_type') or 'General waste'}. {extra}"
             "If the form asks a question you do not have an answer for, STOP without guessing and reply with exactly two lines: "
@@ -164,7 +192,7 @@ def run_task(tid):
     try:
         t = get_task(tid)
         d = json.loads(t["details_json"])
-        upd(tid, step="agent is using the website")
+        upd(tid, step="opening the council website")
         prompt, used = doer_prompt(t, d)
         upd(tid, used_route=int(used))
         ans, p = run_h(tid, prompt, "h_doer_session")
@@ -188,14 +216,14 @@ def run_task(tid):
                     break
             else:
                 return handoff(tid, "Caller did not answer the question")
-            upd(tid, status="working", step="agent is finishing the form")
+            upd(tid, status="working", step="going back to finish the form with your answer")
             prompt, _ = doer_prompt(t, d, extra=f"When the form asks '{p['needs_input']}', the answer is: {a}.")
             ans, p = run_h(tid, prompt, "h_doer_session")
 
         if not p.get("reference"):
             return handoff(tid, f"No reference returned. Agent said: {ans[:200]}")
         ref = p["reference"].split()[0].strip(".,")
-        upd(tid, reference=ref, path=p.get("path"), step="checker is verifying")
+        upd(tid, reference=ref, path=p.get("path"), step="handing over to a second agent to double-check the report")
         cans, cp = run_h(tid, f"Go to {base_url()}/elmfield/track. Enter reference {ref} and check its status. "
                               "Reply only: VERIFIED: <the status text shown> or NOT_FOUND.", "h_checker_session")
         if not cp.get("verified") or cp["not_found"]:
@@ -247,6 +275,8 @@ async def check_task(req: Request):
     if not t:
         return {"status": "failed", "say": "I couldn't find that task."}
     out = {"status": t["status"], "step": t["step"]}
+    if t["status"] == "working":
+        out["say"] = f"Update: the agent is {t['step']}." if t["step"] and t["step"] not in ("starting",) else "The agent is opening the council website."
     if t["status"] == "needs_input":
         out["question"] = t["question"]
     if t["status"] == "done":
