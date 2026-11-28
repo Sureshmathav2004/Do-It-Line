@@ -5,8 +5,8 @@ import httpx
 BASE = os.environ.get("HAI_BASE_URL", "https://agp.eu.hcompany.ai/api/v2").rstrip("/")
 AGENT = os.environ.get("HAI_AGENT", "h/web-surfer-flash")
 STRONG_AGENT = "h/web-surfer-pro"  # used for retries
-NUDGE_SECONDS = 40  # no new agent step for this long while "running" = probably stuck in a reply loop -> nudge it
-STALL_SECONDS = 60  # still no new step ~20 s after the nudge -> give up (nudges rarely break the reply loop)
+NUDGE_SECONDS = 30  # no new agent step for this long while "running" = probably stuck in a reply loop -> nudge it
+STALL_SECONDS = 45  # still no new step ~15 s after the nudge -> give up (nudges rarely break the reply loop)
 NUDGE = ("You seem to be stuck sending your reply. Stop and reply now, with nothing else first, in the exact format your "
          "instructions asked for: a line starting NEEDS_INPUT:, CONFIRM:, REFERENCE:, NEXT: or VERIFIED: (whichever applies).")
 TERMINAL = {"completed", "failed", "timed_out", "interrupted", "idle"}

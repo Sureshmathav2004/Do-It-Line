@@ -20,6 +20,26 @@ log = logging.getLogger("doit")
 db.init()
 app = FastAPI(title="Do-It Line")
 SITE = "elmfield"
+# Real councils for the bin-day lookup (public pages, no sign-in). A caller whose postcode starts with one of the
+# prefixes goes to the real website; every other postcode (e.g. the demo EL1 2AB) uses fictional Elmfield.
+REAL_COUNCILS = {
+    "newham": {"name": "Newham Council", "url": "https://www.newham.gov.uk/BeBinDayReady",
+               "prefixes": ("E6", "E7", "E12", "E13", "E15", "E16", "E20")},
+}
+
+
+def real_council(t, d):
+    """The real council for this task, or None. Only the bin-day lookup goes to real websites
+    (reporting forms there would file real reports)."""
+    if t["type"] != "bin_day":
+        return None
+    outward = (d.get("postcode") or "").upper().replace(" ", "")[:-3]
+    return next((dict(c, key=k) for k, c in REAL_COUNCILS.items() if outward in c["prefixes"]), None)
+
+
+def site_of(t, d):
+    rc = real_council(t, d)
+    return rc["key"] if rc else SITE
 
 
 def base_url() -> str:
@@ -286,17 +306,23 @@ def get_task(tid):
 
 
 def doer_prompt(t, d, extra="", use_memory=True):
-    route = memory.get_route(SITE, t["type"]) if use_memory else None
+    rc = real_council(t, d)
+    route = memory.get_route(site_of(t, d), t["type"]) if use_memory else None
     if route and route[1]:
-        hint = f" From memory: the page you need is at {route[1].split('?')[0]}?t={t['id']} . Open that address directly instead of clicking through the menus."
+        page_url = route[1].split('?')[0] if not rc else route[1]
+        tag = "" if rc else f"?t={t['id']}"
+        hint = f" From memory: the page you need is at {page_url}{tag} . Open that address directly instead of clicking through the menus."
     elif route:
         hint = f" Known route (from memory): {route[0]}. Go there directly."
     else:
         hint = ""
     if t["type"] == "bin_day":
-        council = os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield?t={t['id']}"
+        council = rc["url"] if rc else os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield?t={t['id']}"
+        real = (" This is a real council website: only look things up, never sign in, create an account, or submit anything. "
+                "If the address list shows several matches, pick the one for that house number exactly. "
+                "If the postcode is not covered or the lookup needs a sign-in, reply NOT_FOUND: <why>.") if rc else ""
         return (f"Go to {council}. Find the bin collection days for postcode {d['postcode']}, house number {d['house_number']}."
-                f"{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
+                f"{real}{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
                 "Copy the wording from the page; do not convert it into calendar dates. "
                 "Then a line PATH: <the menu links you clicked, joined by ' > '> and a final line URL: <the full web address of the collection day page where you typed the postcode>."), bool(route)
     goal = GOALS[t["type"]]
@@ -400,7 +426,10 @@ def run_task(tid):
         upd(tid, used_route=int(used))
         event(tid, "memory" if used else "info", "Memory: I know this website, going straight to the form" if used
               else "First visit to this website: the agent will explore the menus")
-        event(tid, "web", "H agent is opening the council website")
+        rc = real_council(t, d)
+        event(tid, "web", f"H agent is opening the real {rc['name']} website" if rc else "H agent is opening the council website")
+        if rc:  # a real site never calls our server, so set the caller-facing step here
+            upd(tid, step=f"looking up your address on the {rc['name']} website")
         ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=keep)
 
         # Retry 1: the first attempt came back empty-handed -> one fresh agent (and drop the remembered route, it may be stale)
@@ -420,8 +449,8 @@ def run_task(tid):
 
         if t["type"] == "bin_day":
             if p.get("path"):
-                memory.save_route(SITE, "bin_day", p["path"], p.get("url", ""))
-            event(tid, "ok", "Found the collection days")
+                memory.save_route(site_of(t, d), "bin_day", p["path"], p.get("url", ""))
+            event(tid, "ok", f"Found the collection days on the {rc['name']} website" if rc else "Found the collection days")
             if p.get("path"):
                 event(tid, "memory", "Saved this route to memory for next time")
             event(tid, "done", "Done")
