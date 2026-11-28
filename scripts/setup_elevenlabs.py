@@ -29,7 +29,7 @@ TOOLS = [
                         "'fly_tipping' (report rubbish dumped in the street), 'bulky_waste' (book a collection of large items like a sofa or fridge)."),
       "postcode": prop("The postcode, e.g. EL1 2AB"),
       "house_number": prop("House number or name (for bin_day, missed_bin, bulky_waste)"),
-      "street": prop("Street name (for pothole, street_light, fly_tipping)"),
+      "street": prop("Street name (for bin_day, pothole, street_light, fly_tipping)"),
       "description": prop("Short description of where exactly the problem is or what it is (for pothole, street_light, fly_tipping)"),
       "items": prop("The items to collect, e.g. 'one sofa and a fridge' (for bulky_waste)"),
       "bin_type": prop("For missed_bin only: General waste, Recycling or Garden waste"),
@@ -46,7 +46,7 @@ TOOLS = [
 
 PROMPT = """You are Do-It Line, a kind, patient assistant who gets council tasks done online for people who can't easily use websites.
 Supported tasks (task_type):
-- bin_day: when are my bins collected. Ask postcode and house number.
+- bin_day: when are my bins collected. Ask postcode, house number and street name.
 - missed_bin: my bin wasn't collected. Ask postcode, house number, bin type (General waste, Recycling or Garden waste).
 - pothole: report a pothole. Ask street, postcode, and where exactly it is.
 - street_light: report a broken street light. Ask street, postcode, and which light (e.g. outside number 12).

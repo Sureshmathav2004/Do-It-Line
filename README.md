@@ -21,6 +21,20 @@ About 8 million UK adults lack basic digital skills, 2.2 million are offline, an
 - `/dashboard`: live tasks, the questions asked, verification status, agent time, and links to the H live view
 - `/volunteers`: the handoff queue
 
+## Real councils (bin-day lookup)
+"When are my bins collected?" works on **real council websites** for Newham and the 13 inner London councils. The caller's postcode is matched to its council with [postcodes.io](https://postcodes.io) (free ONS data, exact even where a postcode district crosses a borough border), and the H agent uses that council's public lookup. It never signs in or submits anything. Reports (missed bin, pothole and the rest) always go to Elmfield, because on a real council they would file real reports.
+
+| Council | Lookup | Tested end to end |
+| --- | --- | --- |
+| Newham | postcode | yes (41 s from memory) |
+| Lambeth | postcode | yes |
+| Kensington and Chelsea | **street name** | yes |
+| Westminster | **street name** | yes |
+| Camden, Greenwich, Hackney, Hammersmith and Fulham, Islington, Lewisham, Southwark, Tower Hamlets, Wandsworth | postcode | lookup found and used by the agent; a full result needs a residential address |
+| City of London | none online (days set per estate) | the call goes straight to a volunteer |
+
+Each lookup page was found by H's agent itself, starting from the council's home page (`scripts/discover_councils.py`, results in `scripts/councils_found.json`). Councils live in `councils.py`; adding one is one line. Any other postcode (including the demo EL1 2AB) uses Elmfield.
+
 ## Architecture
 ```
 Caller ⇄ ElevenLabs Agent ──webhook tools──> FastAPI (start_task / check_task / answer_task)

@@ -1,0 +1,132 @@
+{
+  "Camden": {
+    "council": "Camden",
+    "home": "https://www.camden.gov.uk",
+    "lookup": "OK",
+    "url": "https://recyclingandrubbishcollections.camden.gov.uk/recycling-rubbish/property-search",
+    "path": "Recycling and rubbish > Check your collection day > Check your collection day if you live in a house",
+    "shows": "No postcode found",
+    "seconds": 76,
+    "raw": "LOOKUP: OK\nURL: https://recyclingandrubbishcollections.camden.gov.uk/recycling-rubbish/property-search\nPATH: Recycling and rubbish > Check your collection day > Check your collection day if you live in a house\nSHOWS: No postcode found"
+  },
+  "Greenwich": {
+    "council": "Greenwich",
+    "home": "https://www.royalgreenwich.gov.uk",
+    "lookup": "OK",
+    "url": "https://www.royalgreenwich.gov.uk/info/200171/recycling_and_rubbish/100/find_your_bin_collection_day",
+    "path": "Bins and collections > Find your bin collection day",
+    "shows": "list of addresses (dropdown appeared with \"COUNCIL OFFICES - 35 WOOLWICH CENTRE - Wellington Street - London - SE18 6HQ\"); after searching, \"Apologies, we did not find this address in our data.\"",
+    "seconds": 122,
+    "raw": "LOOKUP: OK\nURL: https://www.royalgreenwich.gov.uk/info/200171/recycling_and_rubbish/100/find_your_bin_collection_day\nPATH: Bins and collections > Find your bin collection day\nSHOWS: list of addresses (dropdown appeared with \"COUNCIL OFFICES - 35 WOOLWICH CENTRE - Wellington Street - London - SE18 6HQ\"); after searching, \"Apologies, we did not find this address in our data.\""
+  },
+  "Hackney": {
+    "council": "Hackney",
+    "home": "https://hackney.gov.uk",
+    "lookup": "OK",
+    "url": "https://hackney-waste-pages.azurewebsites.net/",
+    "path": "Check your collection day > Check your collections",
+    "shows": "no addresses found (message: \"There is no waste collection for E8 1EA\")",
+    "seconds": 66,
+    "raw": "LOOKUP: OK\nURL: https://hackney-waste-pages.azurewebsites.net/\nPATH: Check your collection day > Check your collections\nSHOWS: no addresses found (message: \"There is no waste collection for E8 1EA\")"
+  },
+  "Hammersmith and Fulham": {
+    "council": "Hammersmith and Fulham",
+    "home": "https://www.lbhf.gov.uk",
+    "lookup": "OK",
+    "url": "https://www.lbhf.gov.uk/bin-recycling-day/results?postcode=W6%209JU&house-number=",
+    "path": "Search > Bin collections",
+    "shows": "no results found for postcode",
+    "seconds": 62,
+    "raw": "LOOKUP: OK\nURL: https://www.lbhf.gov.uk/bin-recycling-day/results?postcode=W6%209JU&house-number=\nPATH: Search > Bin collections\nSHOWS: no results found for postcode"
+  },
+  "Islington": {
+    "council": "Islington",
+    "home": "https://www.islington.gov.uk",
+    "lookup": "OK",
+    "url": "https://www.islington.gov.uk/your-area?Postcode=N1+2UD",
+    "path": "Recycling and rubbish > Recycling and rubbish collections > A house or converted flat > Check your collection day",
+    "shows": "list of addresses",
+    "seconds": 132,
+    "raw": "LOOKUP: OK\nURL: https://www.islington.gov.uk/your-area?Postcode=N1+2UD\nPATH: Recycling and rubbish > Recycling and rubbish collections > A house or converted flat > Check your collection day\nSHOWS: list of addresses"
+  },
+  "Kensington and Chelsea": {
+    "council": "Kensington and Chelsea",
+    "home": "https://www.rbkc.gov.uk",
+    "lookup": "NOT_FOUND",
+    "url": "https://www.rbkc.gov.uk/bincollections/default.aspx",
+    "path": "Waste and recycling > Find your bin collection day",
+    "shows": "street selection dropdown only (no postcode input field available)",
+    "seconds": 86,
+    "raw": "LOOKUP: NOT_FOUND\nURL: https://www.rbkc.gov.uk/bincollections/default.aspx\nPATH: Waste and recycling > Find your bin collection day\nSHOWS: street selection dropdown only (no postcode input field available)"
+  },
+  "Lambeth": {
+    "council": "Lambeth",
+    "home": "https://www.lambeth.gov.uk",
+    "lookup": "OK",
+    "url": "https://wasteservice.lambeth.gov.uk/myaddress",
+    "path": "Home > Rubbish and recycling > Lambeth Waste Services > My address",
+    "shows": "single address found (Lambeth Town Hall, 2 Brixton Hill) with refuse and recycling collection days (every Monday, next collection November 30th 2026)",
+    "seconds": 76,
+    "raw": "LOOKUP: OK\nURL: https://wasteservice.lambeth.gov.uk/myaddress\nPATH: Home > Rubbish and recycling > Lambeth Waste Services > My address\nSHOWS: single address found (Lambeth Town Hall, 2 Brixton Hill) with refuse and recycling collection days (every Monday, next collection November 30th 2026)"
+  },
+  "Lewisham": {
+    "council": "Lewisham",
+    "home": "https://lewisham.gov.uk",
+    "lookup": "OK (a public postcode lookup exists)",
+    "url": "https://lewisham.gov.uk/myservices/recycling-and-rubbish/your-bins/collection",
+    "path": "Home > Services > Recycling and rubbish > Your bins",
+    "shows": "list of addresses",
+    "seconds": 64,
+    "raw": "LOOKUP: OK (a public postcode lookup exists)\nURL: https://lewisham.gov.uk/myservices/recycling-and-rubbish/your-bins/collection\nPATH: Home > Services > Recycling and rubbish > Your bins\nSHOWS: list of addresses"
+  },
+  "Southwark": {
+    "council": "Southwark",
+    "home": "https://www.southwark.gov.uk",
+    "lookup": "OK (a public postcode lookup exists) or SIGN_IN (it needs an account) or NOT_FOUND",
+    "url": "https://services.southwark.gov.uk/bins/lookup",
+    "path": "Check your bin day",
+    "shows": "no addresses found (postcode not recognised in household waste collection system)",
+    "seconds": 80,
+    "raw": "LOOKUP: OK (a public postcode lookup exists) or SIGN_IN (it needs an account) or NOT_FOUND\nURL: https://services.southwark.gov.uk/bins/lookup\nPATH: Check your bin day\nSHOWS: no addresses found (postcode not recognised in household waste collection system)"
+  },
+  "Tower Hamlets": {
+    "council": "Tower Hamlets",
+    "home": "https://www.towerhamlets.gov.uk",
+    "lookup": "OK",
+    "url": "https://towerhamlets-self.achieveservice.com/service/Check_your_waste_and_recycling_collection_days",
+    "path": "Waste collections > Check your waste and recycling collection days",
+    "shows": "list of addresses",
+    "seconds": 57,
+    "raw": "LOOKUP: OK\nURL: https://towerhamlets-self.achieveservice.com/service/Check_your_waste_and_recycling_collection_days\nPATH: Waste collections > Check your waste and recycling collection days\nSHOWS: list of addresses"
+  },
+  "Wandsworth": {
+    "council": "Wandsworth",
+    "home": "https://www.wandsworth.gov.uk",
+    "lookup": "OK",
+    "url": "https://www.wandsworth.gov.uk/my-property/",
+    "path": "Rubbish and recycling > Check your collection day",
+    "shows": "list of addresses",
+    "seconds": 62,
+    "raw": "LOOKUP: OK\nURL: https://www.wandsworth.gov.uk/my-property/\nPATH: Rubbish and recycling > Check your collection day\nSHOWS: list of addresses"
+  },
+  "Westminster": {
+    "council": "Westminster",
+    "home": "https://www.westminster.gov.uk",
+    "lookup": "NOT_FOUND",
+    "url": "https://transact.westminster.gov.uk/env/streetsearch.aspx",
+    "path": "Residents > Recycling and rubbish > Find out the day and time that we collect your recycling and rubbish",
+    "shows": "street name dropdown search (no postcode field available)",
+    "seconds": 144,
+    "raw": "LOOKUP: NOT_FOUND\nURL: https://transact.westminster.gov.uk/env/streetsearch.aspx\nPATH: Residents > Recycling and rubbish > Find out the day and time that we collect your recycling and rubbish\nSHOWS: street name dropdown search (no postcode field available)"
+  },
+  "City of London": {
+    "council": "City of London",
+    "home": "https://www.cityoflondon.gov.uk",
+    "lookup": "NOT_FOUND",
+    "url": "(no such page exists on cityoflondon.gov.uk)",
+    "path": "Services > Waste and recycling (no postcode lookup page found)",
+    "shows": "No postcode-based collection day lookup tool exists; the site provides collection days per estate (Barbican, Golden Lane, Mansell Street, Middlesex Street, private flats) rather than by postcode.",
+    "seconds": 183,
+    "raw": "LOOKUP: NOT_FOUND\nURL: (no such page exists on cityoflondon.gov.uk)\nPATH: Services > Waste and recycling (no postcode lookup page found)\nSHOWS: No postcode-based collection day lookup tool exists; the site provides collection days per estate (Barbican, Golden Lane, Mansell Street, Middlesex Street, private flats) rather than by postcode."
+  }
+}

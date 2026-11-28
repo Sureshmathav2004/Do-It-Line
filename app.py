@@ -13,28 +13,21 @@ for line in Path(__file__).with_name(".env").read_text(encoding="utf-8").splitli
 
 from fastapi import FastAPI, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
-import db, memory, h_runner as H
+import db, memory, councils, h_runner as H
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("doit")
 db.init()
 app = FastAPI(title="Do-It Line")
 SITE = "elmfield"
-# Real councils for the bin-day lookup (public pages, no sign-in). A caller whose postcode starts with one of the
-# prefixes goes to the real website; every other postcode (e.g. the demo EL1 2AB) uses fictional Elmfield.
-REAL_COUNCILS = {
-    "newham": {"name": "Newham Council", "url": "https://www.newham.gov.uk/BeBinDayReady",
-               "prefixes": ("E6", "E7", "E12", "E13", "E15", "E16", "E20")},
-}
 
 
 def real_council(t, d):
-    """The real council for this task, or None. Only the bin-day lookup goes to real websites
-    (reporting forms there would file real reports)."""
+    """The real council for this task (see councils.py), or None for Elmfield. Only the bin-day lookup goes to
+    real websites (reporting forms there would file real reports)."""
     if t["type"] != "bin_day":
         return None
-    outward = (d.get("postcode") or "").upper().replace(" ", "")[:-3]
-    return next((dict(c, key=k) for k, c in REAL_COUNCILS.items() if outward in c["prefixes"]), None)
+    return councils.council_for(d.get("postcode"))
 
 
 def site_of(t, d):
@@ -321,6 +314,9 @@ def doer_prompt(t, d, extra="", use_memory=True):
         real = (" This is a real council website: only look things up, never sign in, create an account, or submit anything. "
                 "If the address list shows several matches, pick the one for that house number exactly. "
                 "If the postcode is not covered or the lookup needs a sign-in, reply NOT_FOUND: <why>.") if rc else ""
+        if rc and rc.get("lookup_by") == "street":
+            real += (f" This council's lookup searches by street name, not postcode: search for the street "
+                     f"'{d.get('street') or 'unknown'}' (postcode {d['postcode']}). If the street is unknown, reply NOT_FOUND: need the street name.")
         return (f"Go to {council}. Find the bin collection days for postcode {d['postcode']}, house number {d['house_number']}."
                 f"{real}{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
                 "Copy the wording from the page; do not convert it into calendar dates. "
@@ -421,16 +417,23 @@ def run_task(tid):
         keep = 0 if t["type"] == "bin_day" else 300
         where = ", ".join(x for x in (d.get("house_number"), d.get("street"), d.get("postcode")) if x)
         event(tid, "start", f"Request: {LABELS.get(t['type'], t['type'])} for {where}")
+        rc = real_council(t, d)
+        if rc and not rc.get("url"):  # real council with no online lookup: don't send an agent, a volunteer calls back
+            event(tid, "info", rc["why"])
+            return handoff(tid, rc["why"])
         upd(tid, step="opening the council website")
         prompt, used = doer_prompt(t, d)
         upd(tid, used_route=int(used))
         event(tid, "memory" if used else "info", "Memory: I know this website, going straight to the form" if used
               else "First visit to this website: the agent will explore the menus")
-        rc = real_council(t, d)
         event(tid, "web", f"H agent is opening the real {rc['name']} website" if rc else "H agent is opening the council website")
         if rc:  # a real site never calls our server, so set the caller-facing step here
             upd(tid, step=f"looking up your address on the {rc['name']} website")
         ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=keep)
+
+        if rc and not useful(t, p) and p.get("not_found"):  # the real council says no: retrying won't change that
+            event(tid, "info", f"The {rc['name']} website couldn't find that address")
+            return handoff(tid, f"{rc['name']}: {ans[:200]}")
 
         # Retry 1: the first attempt came back empty-handed -> one fresh agent (and drop the remembered route, it may be stale)
         if not useful(t, p):
@@ -587,7 +590,11 @@ async def check_task(req: Request):
     if t["status"] == "done":
         out.update(result=t["result"], reference=t["reference"])
     if t["status"] == "failed":
-        out["say"] = "I couldn't finish this one, so I've passed it to a volunteer who will call you back."
+        err = t["error"] or ""
+        why = ("Your council doesn't have an online bin-day lookup. " if "no online bin-day lookup" in err
+               else "The council's website couldn't find that address. " if "NOT_FOUND" in err else "")
+        out["say"] = why + ("I couldn't finish this one, so " if not why else "") + \
+            "I've passed it to a volunteer who will call you back."
     if t["status"] == "cancelled":
         out["say"] = "That task is cancelled. Nothing was sent to the council."
     return out

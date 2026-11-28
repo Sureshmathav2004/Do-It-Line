@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Start a task through the voice-tool endpoint, act as the caller (answers "Yes"), print progress and the result.
-# Usage: scripts/run_task.sh bin_day|missed_bin [postcode] [house]
+# Usage: scripts/run_task.sh bin_day|missed_bin [postcode] [house] [street]
 cd "$(dirname "$0")/.."
 U=$(grep ^PUBLIC_URL= .env | cut -d= -f2)
 T=$(curl -s -X POST "$U/tools/start_task" -H "Content-Type: application/json" \
-  -d "{\"task_type\":\"$1\",\"postcode\":\"${2:-EL1 2AB}\",\"house_number\":\"${3:-12}\",\"bin_type\":\"Recycling\"}" \
+  -d "{\"task_type\":\"$1\",\"postcode\":\"${2:-EL1 2AB}\",\"house_number\":\"${3:-12}\",\"street\":\"${4:-}\",\"bin_type\":\"Recycling\"}" \
   | python -c "import sys,json;print(json.load(sys.stdin)['task_id'])")
 echo "task $T"; prev=""; t0=$(date +%s); answered=0
 while true; do
