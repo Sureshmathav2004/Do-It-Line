@@ -26,3 +26,8 @@ def conn():
 def init():
     with conn() as c:
         c.executescript(SCHEMA)
+        for col in ("arrived_at REAL", "nav_seconds REAL"):
+            try:
+                c.execute(f"ALTER TABLE tasks ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass  # already there

@@ -52,6 +52,9 @@ STEPS = [  # (method, path prefix, what to tell the caller), most specific first
     ("GET", "/elmfield/bins/day", "on the collection day page, typing in your postcode"),
     ("GET", "/elmfield/bins", "on the Bins and recycling page"),
     ("", "/elmfield/track", "double-checking your report on the council's tracking page"),
+    ("GET", "/elmfield/environment/waste", "on the Rubbish, waste and recycling page"),
+    ("GET", "/elmfield/environment", "in the Environment and waste section"),
+    ("GET", "/elmfield/report-it", "checking the council's Report it section"),
     ("GET", "/elmfield/", "looking through the council's menus"),
     ("GET", "/elmfield", "on the council's home page"),
 ]
@@ -61,6 +64,15 @@ STEPS = [  # (method, path prefix, what to tell the caller), most specific first
 async def track_progress(request: Request, call_next):
     p, m = request.url.path, request.method
     if p.startswith("/elmfield"):
+        now = time.time()
+        with db.conn() as c:  # navigation timing: first arrival on the site -> first arrival on the task's form
+            t = c.execute("SELECT id, arrived_at, nav_seconds FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
+            if t:
+                if t["arrived_at"] is None:  # landing straight on the form (remembered URL) = no navigation needed
+                    direct = m == "GET" and p in ("/elmfield/bins/missed", "/elmfield/bins/day")
+                    c.execute("UPDATE tasks SET arrived_at=?, nav_seconds=? WHERE id=?", (now, 0.0 if direct else None, t["id"]))
+                elif m == "GET" and p in ("/elmfield/bins/missed", "/elmfield/bins/day") and t["nav_seconds"] is None:
+                    c.execute("UPDATE tasks SET nav_seconds=? WHERE id=?", (round(now - t["arrived_at"], 1), t["id"]))
         for meth, prefix, say in STEPS:
             if (not meth or meth == m) and (p == prefix or p.startswith(prefix)):
                 with db.conn() as c:  # attribute to the most recent running task (one call at a time in the demo)
@@ -73,17 +85,38 @@ async def track_progress(request: Request, call_next):
 @app.get("/elmfield", response_class=HTMLResponse)
 def elm_home():
     return page("Elmfield Council", """<h1>Welcome to Elmfield Council</h1><p>Find a service:</p><nav>
-<a href='/elmfield/council-tax'>Council tax</a><a href='/elmfield/parking'>Parking</a><a href='/elmfield/planning'>Planning</a>
-<a href='/elmfield/libraries'>Libraries</a><a href='/elmfield/housing'>Housing</a><a href='/elmfield/bins'>Bins and recycling</a></nav>""", council=True)
+<a href='/elmfield/council-tax'>Council tax</a><a href='/elmfield/benefits'>Benefits and support</a><a href='/elmfield/parking'>Parking</a>
+<a href='/elmfield/roads'>Roads and transport</a><a href='/elmfield/planning'>Planning and building control</a><a href='/elmfield/housing'>Housing</a>
+<a href='/elmfield/libraries'>Libraries</a><a href='/elmfield/leisure'>Leisure and culture</a><a href='/elmfield/registrars'>Births, deaths and marriages</a>
+<a href='/elmfield/business'>Business and licensing</a><a href='/elmfield/environment'>Environment and waste</a><a href='/elmfield/report-it'>Report it</a>
+<a href='/elmfield/jobs'>Jobs</a><a href='/elmfield/contact'>Contact us</a></nav>""", council=True)
+
+
+def links(title, items):
+    lis = "".join(f"<li><a href='{u}'>{t}</a></li>" for t, u in items)
+    return page(title, f"<h1>{title}</h1><ul>{lis}</ul>", council=True)
+
+
+@app.get("/elmfield/environment/waste", response_class=HTMLResponse)
+def elm_waste():
+    return links("Rubbish, waste and recycling", [("Household waste recycling centre", "/elmfield/recycling-centre"),
+                 ("Clinical waste", "/elmfield/clinical-waste"), ("Commercial waste", "/elmfield/commercial-waste"),
+                 ("Bins and recycling", "/elmfield/bins")])
 
 
 @app.get("/elmfield/{section}", response_class=HTMLResponse)
 def elm_section(section: str):
+    if section == "environment":
+        return links("Environment and waste", [("Air quality", "/elmfield/air-quality"), ("Noise complaints", "/elmfield/noise"),
+                     ("Pest control", "/elmfield/pest-control"), ("Street cleaning", "/elmfield/street-cleaning"),
+                     ("Rubbish, waste and recycling", "/elmfield/environment/waste")])
+    if section == "report-it":
+        return links("Report it", [("Pothole", "/elmfield/pothole"), ("Broken street light", "/elmfield/street-light"),
+                     ("Fly-tipping", "/elmfield/fly-tipping"), ("Graffiti", "/elmfield/graffiti")])
     if section == "bins":
-        return page("Bins and recycling", """<h1>Bins and recycling</h1><ul>
-<li><a href='/elmfield/bins/day'>Find your bin collection day</a></li>
-<li><a href='/elmfield/bins/missed'>Report a missed collection</a></li>
-<li><a href='/elmfield/bins/bulky'>Book a bulky waste collection</a></li></ul>""", council=True)
+        return links("Bins and recycling", [("Order a new or replacement bin", "/elmfield/new-bin"),
+                     ("Garden waste subscription", "/elmfield/garden-waste"), ("Find your bin collection day", "/elmfield/bins/day"),
+                     ("Report a missed collection", "/elmfield/bins/missed"), ("Book a bulky waste collection", "/elmfield/bins/bulky")])
     if section == "track":
         return page("Track a report", """<h1>Track a report</h1><form method='post' action='/elmfield/track'>
 <label for='reference'>Reference number</label><input id='reference' name='reference' required><button>Check status</button></form>""", council=True)
@@ -158,19 +191,24 @@ def get_task(tid):
 
 def doer_prompt(t, d, extra=""):
     route = memory.get_route(SITE, t["type"])
-    hint = f" Known route (from memory): {route[0]}. Go there directly." if route else ""
+    if route and route[1]:
+        hint = f" From memory: the page you need is at {route[1]} . Open that address directly instead of clicking through the menus."
+    elif route:
+        hint = f" Known route (from memory): {route[0]}. Go there directly."
+    else:
+        hint = ""
     if t["type"] == "bin_day":
         council = os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield"
         return (f"Go to {council}. Find the bin collection days for postcode {d['postcode']}, house number {d['house_number']}."
                 f"{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
                 "Copy the wording from the page; do not convert it into calendar dates. "
-                "Then a final line PATH: <the menu links you clicked, joined by ' > '>."), bool(route)
+                "Then a line PATH: <the menu links you clicked, joined by ' > '> and a final line URL: <the full web address of the collection day page where you typed the postcode>."), bool(route)
     return (f"Go to {base_url()}/elmfield. Find how to report a missed bin collection.{hint} "
             f"Fill in Postcode = {d['postcode']}, House number = {d['house_number']}, Bin type = {d.get('bin_type') or 'General waste'}. {extra}"
             "If the form asks a question you do not have an answer for, STOP without guessing and reply with exactly two lines: "
             "NEEDS_INPUT: <the exact question> and PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '>. "
             "Otherwise submit the form and reply with exactly two lines: REFERENCE: <reference number> and PATH: <the link texts you clicked from the home page, joined by ' > '>. "
-            "The PATH line is required."), bool(route)
+            "The PATH line is required. Also add a final line URL: <the full web address of the first page of the missed collection form>."), bool(route)
 
 
 def run_h(tid, prompt, field):
@@ -201,12 +239,12 @@ def run_task(tid):
             if not p["next"]:
                 return handoff(tid, f"No collection days found. Agent said: {ans[:200]}")
             if p.get("path"):
-                memory.save_route(SITE, "bin_day", p["path"])
+                memory.save_route(SITE, "bin_day", p["path"], p.get("url", ""))
             return upd(tid, status="done", step="done", result="; ".join(p["next"]), path=p.get("path"), finished_at=time.time())
 
         if p.get("needs_input"):
             if p.get("path"):  # learned the route while exploring: remember it so the resumed run goes straight there
-                memory.save_route(SITE, "missed_bin", p["path"])
+                memory.save_route(SITE, "missed_bin", p["path"], p.get("url", ""))
             upd(tid, status="needs_input", step="waiting for caller", question=p["needs_input"], path=p.get("path"))
             t0 = time.time()
             while time.time() - t0 < 300:
@@ -229,7 +267,7 @@ def run_task(tid):
         if not cp.get("verified") or cp["not_found"]:
             return handoff(tid, f"Checker could not verify {ref}: {cans[:200]}")
         if p.get("path"):
-            memory.save_route(SITE, "missed_bin", p["path"])
+            memory.save_route(SITE, "missed_bin", p["path"], p.get("url", ""))
         upd(tid, status="done", step="done", result=f"Report {ref} verified: {cp['verified']}", finished_at=time.time())
     except Exception as e:  # never leave the caller hanging
         log.exception("task failed")
@@ -306,18 +344,22 @@ def rows(sql, *a):
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard():
     ts = rows("SELECT * FROM tasks ORDER BY started_at DESC LIMIT 25")
-    cold = rows("SELECT agent_seconds FROM tasks WHERE status='done' AND type='missed_bin' AND used_route=0 ORDER BY started_at DESC LIMIT 1")
-    warm = rows("SELECT agent_seconds FROM tasks WHERE status='done' AND type='missed_bin' AND used_route=1 ORDER BY started_at DESC LIMIT 1")
-    cmp_ = (f"<div class='box'><b>Site memory:</b> first visit {cold[0][0]:.0f} s of agent time &rarr; with remembered route {warm[0][0]:.0f} s</div>"
-            if cold and warm else "<div class='box'>Site memory: run the missed-bin task twice to compare first visit vs remembered route.</div>")
+    lines = []
+    for ty, label in (("bin_day", "Bin collection day"), ("missed_bin", "Missed bin report")):
+        q = "SELECT nav_seconds FROM tasks WHERE type=? AND used_route=? AND nav_seconds IS NOT NULL ORDER BY started_at DESC LIMIT 1"
+        cold, warm = rows(q, ty, 0), rows(q, ty, 1)
+        if cold and warm:
+            lines.append(f"{label}: finding the form took <b>{cold[0][0]:.0f} s</b> on the first visit &rarr; <b>{warm[0][0]:.0f} s</b> with the remembered route")
+    cmp_ = ("<div class='box'><b>Site memory</b><br>" + "<br>".join(lines) + "</div>" if lines else
+            "<div class='box'><b>Site memory:</b> clear memory, then run the same task twice to compare navigation time.</div>")
     tr = "".join(
         f"<tr><td>{time.strftime('%H:%M:%S', time.localtime(t['started_at'] or 0))}</td><td>{t['type']}</td>"
         f"<td class='{'ok' if t['status'] == 'done' else 'bad' if t['status'] == 'failed' else ''}'>{t['status']}</td><td>{html.escape(t['step'] or '')}</td>"
         f"<td>{html.escape(t['question'] or '')}<br><i>{html.escape(t['answer'] or '')}</i></td><td>{html.escape(t['result'] or t['error'] or '')}</td>"
-        f"<td>{'yes' if t['used_route'] else 'no'}</td><td>{t['agent_seconds'] or 0:.0f}</td>"
+        f"<td>{'yes' if t['used_route'] else 'no'}</td><td>{t['agent_seconds'] or 0:.0f}</td><td>{t['nav_seconds'] if t['nav_seconds'] is not None else ''}</td>"
         f"<td>{link(t['view_url'], 'watch')}</td></tr>" for t in ts)
     return page("Dashboard", f"<h1>Dashboard</h1>{cmp_}<table><tr><th>Time</th><th>Task</th><th>Status</th><th>Step</th><th>Asked caller / answer</th>"
-                             f"<th>Result</th><th>Used memory</th><th>Agent s</th><th>Live view</th></tr>{tr}</table>"
+                             f"<th>Result</th><th>Used memory</th><th>Agent s</th><th>Find form s</th><th>Live view</th></tr>{tr}</table>"
                              "<p><a href='/admin/clear-memory'>Clear site memory</a> (before the demo)</p>", refresh=3)
 
 

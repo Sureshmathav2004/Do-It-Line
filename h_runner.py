@@ -40,7 +40,7 @@ def answer_of(full: dict) -> str:
 
 def parse(ans: str) -> dict:
     out = {}
-    for key in ("NEEDS_INPUT", "REFERENCE", "PATH", "VERIFIED"):
+    for key in ("NEEDS_INPUT", "REFERENCE", "PATH", "VERIFIED", "URL"):
         m = re.search(rf"{key}:\s*(.+)", ans or "")
         if m:
             out[key.lower()] = m.group(1).strip()
