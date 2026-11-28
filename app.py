@@ -285,11 +285,18 @@ def doer_prompt(t, d, extra=""):
     if t["type"] == "missed_bin" and not d.get("bin_type"):
         facts += "; Bin Type = General waste"
     return (f"Go to {base_url()}/elmfield. Find how to {goal}.{hint} Fill in the form using: {facts}. {extra} "
-            "If the form asks a question you do not have an answer for, STOP without guessing and reply with exactly three lines: "
+            "You are acting for a caller on the phone, and you will get follow-up messages in this same conversation. "
+            "The ONLY facts you know are the ones listed above. Any other question on the form (yes/no, radio buttons, dates, choices) "
+            "is unknown, even if one option seems obvious: never pick an option yourself and never assume 'No'. "
+            "Rule 1: when the form asks any question whose answer is not in the facts above, STOP before answering it and reply with exactly three lines: "
             "NEEDS_INPUT: <the exact question, followed by the options shown, if any>, "
             "PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '>, "
             "and URL: <the full web address of the first page of the form>. "
-            "Otherwise submit the form and reply with exactly three lines: REFERENCE: <reference number>, PATH: <as above> and URL: <as above>."), bool(route)
+            "Buttons labelled 'Continue' or 'Next' are not final: press them and keep going. "
+            "Rule 2: only on the LAST page, when every question on every page is answered and the remaining button would send the request "
+            "(for example 'Submit' or 'Submit report'), do NOT press it yet. STOP and reply with exactly three lines: "
+            "CONFIRM: <one plain sentence summarising everything you entered>, PATH: <as above> and URL: <as above>. "
+            "Rule 3: only when a message tells you the caller confirmed, press submit and reply with exactly one line: REFERENCE: <reference number>."), bool(route)
 
 
 GOALS = {"missed_bin": "report a missed bin collection", "pothole": "report a pothole", "street_light": "report a broken street light",
@@ -298,8 +305,8 @@ LABELS = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed b
           "street_light": "Report a broken street light", "fly_tipping": "Report fly-tipping", "bulky_waste": "Book a bulky waste collection"}
 
 
-def run_h(tid, prompt, field):
-    s = H.start(prompt)
+def run_h(tid, prompt, field, keep_alive=0):
+    s = H.start(prompt, keep_alive=keep_alive)
     upd(tid, **{field: s["id"]}, view_url=s.get("agent_view_url"))
     full = H.wait(s["id"])
     t = get_task(tid)
@@ -307,6 +314,32 @@ def run_h(tid, prompt, field):
     ans = H.answer_of(full)
     log.info("H %s answer: %s", field, ans)
     return ans, H.parse(ans)
+
+
+def continue_h(tid, sid, prev_ans, message):
+    """Same agent, same browser: send the caller's reply and wait for its next answer."""
+    H.send(sid, message)
+    full = H.next_turn(sid, prev_ans)
+    t = get_task(tid)
+    upd(tid, agent_seconds=(t["agent_seconds"] or 0) + full["_seconds"])
+    ans = H.answer_of(full)
+    log.info("H continue answer: %s", ans)
+    return ans, H.parse(ans)
+
+
+def ask_caller(tid, question, wait=300):
+    """Put a question to the caller via the voice agent; return their answer (or None)."""
+    upd(tid, status="needs_input", step="waiting for caller", question=question, answer=None)
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        time.sleep(1)
+        a = get_task(tid)["answer"]
+        if a:
+            return a
+    return None
+
+
+YES = ("yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "please do", "correct", "submit", "send it", "that's right", "do it")
 
 
 def handoff(tid, why):
@@ -326,7 +359,7 @@ def run_task(tid):
         event(tid, "memory" if used else "info", "Memory: I know this website, going straight to the form" if used
               else "First visit to this website: the agent will explore the menus")
         event(tid, "web", "H agent is opening the council website")
-        ans, p = run_h(tid, prompt, "h_doer_session")
+        ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=0 if t["type"] == "bin_day" else 300)
 
         if t["type"] == "bin_day":
             if not p["next"]:
@@ -339,23 +372,36 @@ def run_task(tid):
             event(tid, "done", "Done")
             return upd(tid, status="done", step="done", result="; ".join(p["next"]), path=p.get("path"), finished_at=time.time())
 
-        if p.get("needs_input"):
-            if p.get("path"):  # learned the route while exploring: remember it so the resumed run goes straight there
+        sid = get_task(tid)["h_doer_session"]
+        for _ in range(5):  # the same agent keeps going: questions, then confirmation, then submit
+            if p.get("path"):
                 memory.save_route(SITE, t["type"], p["path"], p.get("url", ""))
-            event(tid, "ask", f"Agent paused. Asking you: {p['needs_input']}")
-            upd(tid, status="needs_input", step="waiting for caller", question=p["needs_input"], path=p.get("path"))
-            t0 = time.time()
-            while time.time() - t0 < 300:
-                time.sleep(1)
-                a = get_task(tid)["answer"]
-                if a:
-                    break
+            if p.get("needs_input"):
+                event(tid, "ask", f"Agent paused. Asking you: {p['needs_input']}")
+                a_ = ask_caller(tid, p["needs_input"])
+                if not a_:
+                    H.close(sid)
+                    return handoff(tid, "Caller did not answer the question")
+                upd(tid, status="working", step="continuing in the same browser with your answer")
+                event(tid, "web", "H agent continues in the same browser with your answer")
+                ans, p = continue_h(tid, sid, ans, f"The caller's answer to '{p['needs_input']}' is: {a_}. Select it and continue, following the same rules.")
+            elif p.get("confirm"):
+                event(tid, "ask", f"Agent filled in the form and is asking you to confirm: {p['confirm']}")
+                a_ = ask_caller(tid, f"I've filled in the form: {p['confirm']} Shall I submit it?")
+                if not a_:
+                    H.close(sid)
+                    return handoff(tid, "Caller did not confirm")
+                if not any(w in a_.lower() for w in YES):
+                    H.close(sid)
+                    event(tid, "info", "You chose not to submit. Nothing was sent")
+                    event(tid, "done", "Done")
+                    return upd(tid, status="done", step="done", result="Not submitted, at the caller's request", finished_at=time.time())
+                upd(tid, status="working", step="submitting the form you approved")
+                event(tid, "web", "H agent continues in the same browser: you confirmed, submitting now")
+                ans, p = continue_h(tid, sid, ans, "The caller confirmed. Press the final submit button now and reply with exactly one line: REFERENCE: <reference number>.")
             else:
-                return handoff(tid, "Caller did not answer the question")
-            upd(tid, status="working", step="going back to finish the form with your answer")
-            event(tid, "web", "H agent is going back to finish the form with your answer")
-            prompt, _ = doer_prompt(t, d, extra=f"When the form asks '{p['needs_input']}', the answer is: {a}.")
-            ans, p = run_h(tid, prompt, "h_doer_session")
+                break
+        H.close(sid)
 
         if not p.get("reference"):
             return handoff(tid, f"No reference returned. Agent said: {ans[:200]}")

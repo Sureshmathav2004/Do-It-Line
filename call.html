@@ -183,6 +183,7 @@ function trail(t,ev){
   const segs=[{label:t.used_route?"Browser agent (using memory)":"Browser agent, first visit",pages:[]}];
   for(const e of ev){
     if(e.text.startsWith("H agent is going back")) { segs.push({label:"After your answer",pages:[]}); continue; }
+    if(e.text.startsWith("H agent continues")) { segs.push({label:e.text.includes("confirmed")?"After you confirmed (same browser)":"After your answer (same browser)",pages:[]}); continue; }
     if(e.kind==="check") { segs.push({label:"Checker agent",pages:[]}); continue; }
     if(e.kind!=="web") continue;
     for(const [needle,name] of PAGES){ if(e.text.includes(needle)){ const p=segs[segs.length-1].pages; if(p[p.length-1]!==name) p.push(name); break; } }
