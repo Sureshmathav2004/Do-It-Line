@@ -1,0 +1,322 @@
+"""Do-It Line: voice-requested council tasks done by H computer-use agents.
+
+Run:  uvicorn app:app --port 8000      (and: bin/cloudflared.exe tunnel --url http://localhost:8000)
+"""
+import json, os, random, threading, time, uuid, html, logging
+from pathlib import Path
+
+for line in Path(__file__).with_name(".env").read_text(encoding="utf-8").splitlines():
+    if "=" in line and not line.lstrip().startswith("#"):
+        k, v = line.split("=", 1)
+        if v.strip():
+            os.environ.setdefault(k.strip(), v.strip())
+
+from fastapi import FastAPI, Request, Form
+from fastapi.responses import HTMLResponse, RedirectResponse
+import db, memory, h_runner as H
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("doit")
+db.init()
+app = FastAPI(title="Do-It Line")
+SITE = "elmfield"
+
+
+def base_url() -> str:
+    return os.environ.get("PUBLIC_URL", "http://localhost:8000").rstrip("/")
+
+
+# ---------------------------------------------------------------- page shell
+CSS = """body{font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:860px;margin:0 auto;padding:16px;font-size:18px;line-height:1.5;color:#1b1b1b;background:#fff}
+header{background:#1f4e79;color:#fff;padding:14px 18px;border-radius:8px;margin-bottom:18px}header a{color:#fff}
+.demo{background:#fff3cd;border:1px solid #e0c36a;padding:6px 10px;border-radius:6px;font-size:14px}
+nav a{display:inline-block;margin:6px 12px 6px 0}label{display:block;margin-top:12px;font-weight:600}
+input,select{font-size:18px;padding:8px;width:100%;max-width:360px}button{margin-top:16px;font-size:18px;padding:10px 18px;background:#1f4e79;color:#fff;border:0;border-radius:6px;cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #ccd;padding:6px;text-align:left;vertical-align:top}th{background:#eef2f7}
+.ok{color:#1a7f37;font-weight:600}.bad{color:#b42318;font-weight:600}.box{border:2px solid #1f4e79;border-radius:8px;padding:12px;margin:12px 0}"""
+
+
+def page(title: str, body: str, council: bool = False, refresh: int = 0) -> HTMLResponse:
+    head = (f"<header><b>Elmfield Council</b> &nbsp;<span class='demo'>Demo council for a hackathon. Not a real council.</span></header>"
+            if council else "<header><b>Do-It Line</b> &nbsp;<a href='/call'>Call</a> · <a href='/dashboard'>Dashboard</a> · <a href='/volunteers'>Volunteer queue</a></header>")
+    meta = f"<meta http-equiv='refresh' content='{refresh}'>" if refresh else ""
+    return HTMLResponse(f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>{meta}<title>{html.escape(title)}</title><style>{CSS}</style></head><body>{head}{body}</body></html>")
+
+
+# ---------------------------------------------------------------- Elmfield (fictional council site)
+@app.get("/elmfield", response_class=HTMLResponse)
+def elm_home():
+    return page("Elmfield Council", """<h1>Welcome to Elmfield Council</h1><p>Find a service:</p><nav>
+<a href='/elmfield/council-tax'>Council tax</a><a href='/elmfield/parking'>Parking</a><a href='/elmfield/planning'>Planning</a>
+<a href='/elmfield/libraries'>Libraries</a><a href='/elmfield/housing'>Housing</a><a href='/elmfield/bins'>Bins and recycling</a></nav>""", council=True)
+
+
+@app.get("/elmfield/{section}", response_class=HTMLResponse)
+def elm_section(section: str):
+    if section == "bins":
+        return page("Bins and recycling", """<h1>Bins and recycling</h1><ul>
+<li><a href='/elmfield/bins/day'>Find your bin collection day</a></li>
+<li><a href='/elmfield/bins/missed'>Report a missed collection</a></li>
+<li><a href='/elmfield/bins/bulky'>Book a bulky waste collection</a></li></ul>""", council=True)
+    if section == "track":
+        return page("Track a report", """<h1>Track a report</h1><form method='post' action='/elmfield/track'>
+<label for='reference'>Reference number</label><input id='reference' name='reference' required><button>Check status</button></form>""", council=True)
+    return page(section.title(), f"<h1>{html.escape(section.replace('-', ' ').title())}</h1><p>This service is not available online yet. <a href='/elmfield'>Back to home</a></p>", council=True)
+
+
+@app.post("/elmfield/track", response_class=HTMLResponse)
+def elm_track(reference: str = Form(...)):
+    with db.conn() as c:
+        r = c.execute("SELECT * FROM reports WHERE reference=?", (reference.strip().upper(),)).fetchone()
+    msg = (f"<p id='status'>Status: <b>Received</b>. Missed {html.escape(r['bin_type'])} collection at {html.escape(r['house_number'])}, {html.escape(r['postcode'])}. We will collect within 2 working days.</p>"
+           if r else "<p id='status'>Reference not found.</p>")
+    return page("Report status", f"<h1>Report status</h1>{msg}<p><a href='/elmfield/track'>Check another</a></p>", council=True)
+
+
+@app.get("/elmfield/bins/day", response_class=HTMLResponse)
+def elm_day_form():
+    return page("Bin collection day", """<h1>Find your bin collection day</h1><form method='post'>
+<label for='postcode'>Postcode</label><input id='postcode' name='postcode' required>
+<label for='house'>House number</label><input id='house' name='house_number' required><button>Find my collection days</button></form>""", council=True)
+
+
+@app.post("/elmfield/bins/day", response_class=HTMLResponse)
+def elm_day(postcode: str = Form(...), house_number: str = Form(...)):
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+    d = days[sum(map(ord, postcode.upper().replace(" ", ""))) % 5]
+    return page("Your collection days", f"""<h1>Collection days for {html.escape(house_number)}, {html.escape(postcode.upper())}</h1>
+<ul><li>General waste: every {d}</li><li>Recycling: every other {d}</li><li>Garden waste: first {d} of the month</li></ul>""", council=True)
+
+
+BIN_OPTS = "<option>General waste</option><option>Recycling</option><option>Garden waste</option>"
+
+
+@app.get("/elmfield/bins/missed", response_class=HTMLResponse)
+def elm_missed():
+    return page("Report a missed collection", f"""<h1>Report a missed collection</h1><p>Step 1 of 2</p><form method='post' action='/elmfield/bins/missed/step2'>
+<label for='postcode'>Postcode</label><input id='postcode' name='postcode' required>
+<label for='house'>House number</label><input id='house' name='house_number' required>
+<label for='bin'>Bin type</label><select id='bin' name='bin_type'>{BIN_OPTS}</select><button>Continue</button></form>""", council=True)
+
+
+@app.post("/elmfield/bins/missed/step2", response_class=HTMLResponse)
+def elm_missed2(postcode: str = Form(...), house_number: str = Form(...), bin_type: str = Form(...)):
+    hid = "".join(f"<input type='hidden' name='{k}' value='{html.escape(v)}'>" for k, v in
+                  (("postcode", postcode), ("house_number", house_number), ("bin_type", bin_type)))
+    return page("Report a missed collection", f"""<h1>Report a missed collection</h1><p>Step 2 of 2</p><form method='post' action='/elmfield/bins/missed/submit'>{hid}
+<fieldset><legend><b>Was your bin out by 7am on collection day?</b></legend>
+<label><input type='radio' name='out_by_7am' value='Yes' required style='width:auto'> Yes</label>
+<label><input type='radio' name='out_by_7am' value='No' style='width:auto'> No</label></fieldset><button>Submit report</button></form>""", council=True)
+
+
+@app.post("/elmfield/bins/missed/submit", response_class=HTMLResponse)
+def elm_missed_submit(postcode: str = Form(...), house_number: str = Form(...), bin_type: str = Form(...), out_by_7am: str = Form(...)):
+    if out_by_7am == "No":
+        return page("Report not accepted", "<h1>We can't accept this report</h1><p>Bins must be out by 7am on collection day.</p>", council=True)
+    ref = f"ELM-{random.randint(10000, 99999)}"
+    with db.conn() as c:
+        c.execute("INSERT INTO reports VALUES (?,?,?,?,?,?)", (ref, postcode.upper(), house_number, bin_type, out_by_7am, time.time()))
+    return page("Report received", f"<h1>Thank you. Report received.</h1><p id='reference'>Your reference is <b>{ref}</b></p>", council=True)
+
+
+# ---------------------------------------------------------------- task worker
+def upd(tid, **kw):
+    with db.conn() as c:
+        c.execute(f"UPDATE tasks SET {', '.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), tid))
+
+
+def get_task(tid):
+    with db.conn() as c:
+        return c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+
+
+def doer_prompt(t, d, extra=""):
+    route = memory.get_route(SITE, t["type"])
+    hint = f" Known route (from memory): {route[0]}. Go there directly." if route else ""
+    if t["type"] == "bin_day":
+        council = os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield"
+        return (f"Go to {council}. Find the bin collection days for postcode {d['postcode']}, house number {d['house_number']}."
+                f"{hint} Reply only with one line per bin: NEXT: <bin type> on <day or date>. Then a final line PATH: <the menu links you clicked, joined by ' > '>."), bool(route)
+    return (f"Go to {base_url()}/elmfield. Find how to report a missed bin collection.{hint} "
+            f"Fill in Postcode = {d['postcode']}, House number = {d['house_number']}, Bin type = {d.get('bin_type') or 'General waste'}. {extra}"
+            "If the form asks a question you do not have an answer for, STOP without guessing and reply with exactly two lines: "
+            "NEEDS_INPUT: <the exact question> and PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '>. "
+            "Otherwise submit the form and reply with exactly two lines: REFERENCE: <reference number> and PATH: <the link texts you clicked from the home page, joined by ' > '>. "
+            "The PATH line is required."), bool(route)
+
+
+def run_h(tid, prompt, field):
+    s = H.start(prompt)
+    upd(tid, **{field: s["id"]}, view_url=s.get("agent_view_url"))
+    full = H.wait(s["id"])
+    t = get_task(tid)
+    upd(tid, agent_seconds=(t["agent_seconds"] or 0) + full["_seconds"])
+    ans = H.answer_of(full)
+    log.info("H %s answer: %s", field, ans)
+    return ans, H.parse(ans)
+
+
+def handoff(tid, why):
+    upd(tid, status="failed", step="handed to volunteer", error=why, finished_at=time.time())
+
+
+def run_task(tid):
+    try:
+        t = get_task(tid)
+        d = json.loads(t["details_json"])
+        upd(tid, step="agent is using the website")
+        prompt, used = doer_prompt(t, d)
+        upd(tid, used_route=int(used))
+        ans, p = run_h(tid, prompt, "h_doer_session")
+
+        if t["type"] == "bin_day":
+            if not p["next"]:
+                return handoff(tid, f"No collection days found. Agent said: {ans[:200]}")
+            if p.get("path"):
+                memory.save_route(SITE, "bin_day", p["path"])
+            return upd(tid, status="done", step="done", result="; ".join(p["next"]), path=p.get("path"), finished_at=time.time())
+
+        if p.get("needs_input"):
+            if p.get("path"):  # learned the route while exploring: remember it so the resumed run goes straight there
+                memory.save_route(SITE, "missed_bin", p["path"])
+            upd(tid, status="needs_input", step="waiting for caller", question=p["needs_input"], path=p.get("path"))
+            t0 = time.time()
+            while time.time() - t0 < 300:
+                time.sleep(1)
+                a = get_task(tid)["answer"]
+                if a:
+                    break
+            else:
+                return handoff(tid, "Caller did not answer the question")
+            upd(tid, status="working", step="agent is finishing the form")
+            prompt, _ = doer_prompt(t, d, extra=f"When the form asks '{p['needs_input']}', the answer is: {a}.")
+            ans, p = run_h(tid, prompt, "h_doer_session")
+
+        if not p.get("reference"):
+            return handoff(tid, f"No reference returned. Agent said: {ans[:200]}")
+        ref = p["reference"].split()[0].strip(".,")
+        upd(tid, reference=ref, path=p.get("path"), step="checker is verifying")
+        cans, cp = run_h(tid, f"Go to {base_url()}/elmfield/track. Enter reference {ref} and check its status. "
+                              "Reply only: VERIFIED: <the status text shown> or NOT_FOUND.", "h_checker_session")
+        if not cp.get("verified") or cp["not_found"]:
+            return handoff(tid, f"Checker could not verify {ref}: {cans[:200]}")
+        if p.get("path"):
+            memory.save_route(SITE, "missed_bin", p["path"])
+        upd(tid, status="done", step="done", result=f"Report {ref} verified: {cp['verified']}", finished_at=time.time())
+    except Exception as e:  # never leave the caller hanging
+        log.exception("task failed")
+        handoff(tid, f"Error: {e}")
+
+
+# ---------------------------------------------------------------- ElevenLabs webhook tools
+async def body_of(req: Request) -> dict:
+    try:
+        b = await req.json()
+    except Exception:
+        b = dict(await req.form())
+    log.info("tool raw %s %s", req.url.path, b)
+    for k in ("parameters", "params", "body"):
+        if isinstance(b, dict) and isinstance(b.get(k), dict):
+            b = {**b, **b[k]}
+    return b
+
+
+@app.post("/tools/start_task")
+async def start_task(req: Request):
+    b = await body_of(req)
+    ttype = b.get("task_type", "missed_bin")
+    if ttype not in ("bin_day", "missed_bin"):
+        tid = uuid.uuid4().hex[:8]
+        with db.conn() as c:
+            c.execute("INSERT INTO tasks(id,type,details_json,status,started_at) VALUES (?,?,?,?,?)",
+                      (tid, ttype, json.dumps(b), "working", time.time()))
+        handoff(tid, f"Unsupported task: {ttype}")
+        return {"task_id": tid, "status": "failed", "say": "I can't do that one yet, so I've passed it to a volunteer who will call you back."}
+    tid = uuid.uuid4().hex[:8]
+    with db.conn() as c:
+        c.execute("INSERT INTO tasks(id,type,details_json,status,step,started_at) VALUES (?,?,?,?,?,?)",
+                  (tid, ttype, json.dumps(b), "working", "starting", time.time()))
+    threading.Thread(target=run_task, args=(tid,), daemon=True).start()
+    return {"task_id": tid, "status": "working", "say": "I'm on it. This usually takes a minute or two."}
+
+
+@app.post("/tools/check_task")
+async def check_task(req: Request):
+    b = await body_of(req)
+    t = get_task(b.get("task_id", ""))
+    if not t:
+        return {"status": "failed", "say": "I couldn't find that task."}
+    out = {"status": t["status"], "step": t["step"]}
+    if t["status"] == "needs_input":
+        out["question"] = t["question"]
+    if t["status"] == "done":
+        out.update(result=t["result"], reference=t["reference"])
+    if t["status"] == "failed":
+        out["say"] = "I couldn't finish this one, so I've passed it to a volunteer who will call you back."
+    return out
+
+
+@app.post("/tools/answer_task")
+async def answer_task(req: Request):
+    b = await body_of(req)
+    upd(b.get("task_id", ""), answer=str(b.get("answer", "")).strip())
+    return {"status": "working", "say": "Thank you, I'll carry on."}
+
+
+# ---------------------------------------------------------------- dashboard, queue, call page
+def link(url, text):
+    return f"<a href='{html.escape(url)}' target='_blank'>{text}</a>" if url else ""
+
+
+def rows(sql, *a):
+    with db.conn() as c:
+        return c.execute(sql, a).fetchall()
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard():
+    ts = rows("SELECT * FROM tasks ORDER BY started_at DESC LIMIT 25")
+    cold = rows("SELECT agent_seconds FROM tasks WHERE status='done' AND type='missed_bin' AND used_route=0 ORDER BY started_at DESC LIMIT 1")
+    warm = rows("SELECT agent_seconds FROM tasks WHERE status='done' AND type='missed_bin' AND used_route=1 ORDER BY started_at DESC LIMIT 1")
+    cmp_ = (f"<div class='box'><b>Site memory:</b> first visit {cold[0][0]:.0f} s of agent time &rarr; with remembered route {warm[0][0]:.0f} s</div>"
+            if cold and warm else "<div class='box'>Site memory: run the missed-bin task twice to compare first visit vs remembered route.</div>")
+    tr = "".join(
+        f"<tr><td>{time.strftime('%H:%M:%S', time.localtime(t['started_at'] or 0))}</td><td>{t['type']}</td>"
+        f"<td class='{'ok' if t['status'] == 'done' else 'bad' if t['status'] == 'failed' else ''}'>{t['status']}</td><td>{html.escape(t['step'] or '')}</td>"
+        f"<td>{html.escape(t['question'] or '')}<br><i>{html.escape(t['answer'] or '')}</i></td><td>{html.escape(t['result'] or t['error'] or '')}</td>"
+        f"<td>{'yes' if t['used_route'] else 'no'}</td><td>{t['agent_seconds'] or 0:.0f}</td>"
+        f"<td>{link(t['view_url'], 'watch')}</td></tr>" for t in ts)
+    return page("Dashboard", f"<h1>Dashboard</h1>{cmp_}<table><tr><th>Time</th><th>Task</th><th>Status</th><th>Step</th><th>Asked caller / answer</th>"
+                             f"<th>Result</th><th>Used memory</th><th>Agent s</th><th>Live view</th></tr>{tr}</table>"
+                             "<p><a href='/admin/clear-memory'>Clear site memory</a> (before the demo)</p>", refresh=3)
+
+
+@app.get("/volunteers", response_class=HTMLResponse)
+def volunteers():
+    ts = rows("SELECT * FROM tasks WHERE status='failed' ORDER BY started_at DESC")
+    tr = "".join(f"<tr><td>{time.strftime('%H:%M', time.localtime(t['started_at'] or 0))}</td><td>{t['type']}</td>"
+                 f"<td>{html.escape(t['details_json'] or '')}</td><td>{html.escape(t['error'] or '')}</td>"
+                 f"<td>{link(t['view_url'], 'agent attempt')}</td></tr>" for t in ts)
+    return page("Volunteer queue", "<h1>Volunteer queue</h1><p>Tasks the agent could not finish. A volunteer calls the person back.</p>"
+                                   f"<table><tr><th>Time</th><th>Task</th><th>Caller details</th><th>Why</th><th>Link</th></tr>{tr}</table>", refresh=5)
+
+
+@app.get("/admin/clear-memory")
+def clear_memory():
+    memory.clear()
+    return RedirectResponse("/dashboard", status_code=303)
+
+
+@app.get("/call", response_class=HTMLResponse)
+def call():
+    aid = os.environ.get("ELEVENLABS_AGENT_ID", "")
+    widget = (f"<elevenlabs-convai agent-id='{html.escape(aid)}'></elevenlabs-convai>"
+              "<script src='https://unpkg.com/@elevenlabs/convai-widget-embed' async type='text/javascript'></script>"
+              if aid else "<p class='bad'>Set ELEVENLABS_AGENT_ID in .env and restart.</p>")
+    return page("Do-It Line", "<h1>Do-It Line</h1><p style='font-size:22px'>Say what you need done. We do it on the website for you.</p>"
+                              "<p>Try: <i>\"When is my bin collection?\"</i> or <i>\"My bin wasn't collected.\"</i></p>" + widget)
+
+
+@app.get("/")
+def root():
+    return RedirectResponse("/call")
