@@ -64,6 +64,8 @@
     <div class="brand">Do-It Line</div>
     <div class="tag">Say what you need done online.<br>An AI agent does it on the website for you, checks it, and tells you the result.</div>
     <div class="try"><b>Try saying:</b><br><i>"When is my bin collection?"</i><br><i>"My bin wasn't collected."</i><br>
+      <i>"There's a pothole on Elm Road."</i><br><i>"The street light outside my house is broken."</i><br>
+      <i>"Someone's dumped rubbish in my street."</i><br><i>"I need my old sofa collected."</i><br>
       <span style="font-size:14px;color:#b9c9da">Demo address: postcode EL1 2AB, house 12</span></div>
     <div class="how">1. The voice agent takes your request<br>2. An H computer-use agent works the council website<br>
       3. If the form asks something, it asks you<br>4. A second agent verifies the result<br>5. It remembers the way for next time</div>
@@ -104,7 +106,8 @@
 <script src="https://unpkg.com/@elevenlabs/convai-widget-embed" async type="text/javascript"></script>
 <script>
 const ICON={start:"&#9742;",web:"&#127760;",ask:"?",answer:"&#128172;",ok:"&#10003;",check:"&#128269;",memory:"&#129504;",info:"i",fail:"!",done:"&#9733;"};
-const LABEL={bin_day:"Find bin collection day",missed_bin:"Report a missed bin"};
+const LABEL={bin_day:"Find bin collection day",missed_bin:"Report a missed bin",pothole:"Report a pothole",
+  street_light:"Report a broken street light",fly_tipping:"Report fly-tipping",bulky_waste:"Book a bulky waste collection"};
 const STATUS={working:"Working",needs_input:"Asking caller",done:"Done",failed:"Passed to volunteer"};
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $=id=>document.getElementById(id);
@@ -113,7 +116,7 @@ async function tick(){
   let j; try{ j=await (await fetch("/api/live",{cache:"no-store"})).json(); }catch(e){ return; }
   const t=j.task; if(!t) return;
   const d=t.details||{};
-  $("title").textContent=(LABEL[t.type]||t.type)+(d.postcode?` · ${d.house_number||""} ${d.postcode}`:"");
+  $("title").textContent=(LABEL[t.type]||t.type)+(d.postcode?` · ${[d.house_number,d.street,d.postcode].filter(Boolean).join(", ")}`:"");
   const pill=$("pill"); pill.style.display=""; pill.className="pill p-"+t.status; pill.textContent=STATUS[t.status]||t.status;
   $("timer").textContent=t.elapsed+" s";
   $("badge").innerHTML = t.used_route

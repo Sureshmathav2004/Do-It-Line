@@ -24,12 +24,17 @@ def prop(desc):
 
 TOOLS = [
     ("start_task", "Start a council task on the website for the caller. Call only after the caller confirmed the details.",
-     {"task_type": prop("Either 'bin_day' (find bin collection days) or 'missed_bin' (report a missed bin collection)."),
-      "postcode": prop("The caller's postcode, e.g. EL1 2AB"),
-      "house_number": prop("The caller's house number or name"),
+     {"task_type": prop("One of: 'bin_day' (find bin collection days), 'missed_bin' (report a missed bin collection), "
+                        "'pothole' (report a pothole), 'street_light' (report a broken street light), "
+                        "'fly_tipping' (report rubbish dumped in the street), 'bulky_waste' (book a collection of large items like a sofa or fridge)."),
+      "postcode": prop("The postcode, e.g. EL1 2AB"),
+      "house_number": prop("House number or name (for bin_day, missed_bin, bulky_waste)"),
+      "street": prop("Street name (for pothole, street_light, fly_tipping)"),
+      "description": prop("Short description of where exactly the problem is or what it is (for pothole, street_light, fly_tipping)"),
+      "items": prop("The items to collect, e.g. 'one sofa and a fridge' (for bulky_waste)"),
       "bin_type": prop("For missed_bin only: General waste, Recycling or Garden waste"),
       "caller_name": prop("The caller's first name, if given")},
-     ["task_type", "postcode", "house_number"]),
+     ["task_type", "postcode"]),
     ("check_task", "Check progress of a running task. Call about every 10 seconds until status is done, failed or needs_input.",
      {"task_id": prop("The task_id returned by start_task")}, ["task_id"]),
     ("answer_task", "Send the caller's answer to a question the website asked (when check_task returned needs_input).",
@@ -38,8 +43,15 @@ TOOLS = [
 ]
 
 PROMPT = """You are Do-It Line, a kind, patient assistant who gets council tasks done online for people who can't easily use websites.
-Supported tasks: finding bin collection days (task_type bin_day) and reporting a missed bin collection (task_type missed_bin).
-1. Find out which task they need. Ask for postcode and house number (and bin type for a missed bin: General waste, Recycling or Garden waste).
+Supported tasks (task_type):
+- bin_day: when are my bins collected. Ask postcode and house number.
+- missed_bin: my bin wasn't collected. Ask postcode, house number, bin type (General waste, Recycling or Garden waste).
+- pothole: report a pothole. Ask street, postcode, and where exactly it is.
+- street_light: report a broken street light. Ask street, postcode, and which light (e.g. outside number 12).
+- fly_tipping: report rubbish dumped in the street. Ask street, postcode, and what has been dumped.
+- bulky_waste: book a collection of large items (sofa, fridge, mattress). Ask postcode, house number, and the items.
+If they ask for something else, say you can't do that yet and offer to pass it to a volunteer.
+1. Find out which task they need and collect the details listed for it.
 2. Read the details back and get a clear yes before calling start_task.
 3. Tell them you're doing it now on the council website. Then call check_task about every 10 seconds, saying a short reassuring line in between (e.g. "Still working on it, the website is loading").
 4. If check_task returns status needs_input, ask the caller the question in plain words, then call answer_task with their answer, and keep checking.

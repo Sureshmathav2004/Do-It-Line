@@ -27,7 +27,19 @@ Ending the call:
 - Never call end_call while a task is still running or before the caller has heard their result.
 """
 
+from setup_elevenlabs import TOOLS, URL  # noqa: E402
+
 agent = httpx.get(f"{API}/agents/{AID}", headers=H, timeout=30).json()
+# refresh each tool's schema/URL in place (same tool IDs)
+for tid in agent["conversation_config"]["agent"]["prompt"].get("tool_ids") or []:
+    cur = httpx.get(f"{API}/tools/{tid}", headers=H, timeout=30).json()["tool_config"]
+    for name, desc, props, req in TOOLS:
+        if cur["name"] == name:
+            cur.update(description=desc)
+            cur["api_schema"].update(url=f"{URL}/tools/{name}",
+                                     request_body_schema={"type": "object", "properties": props, "required": req})
+            r = httpx.patch(f"{API}/tools/{tid}", headers=H, json={"tool_config": cur}, timeout=30)
+            print("tool", name, r.status_code, "" if r.is_success else r.text[:300])
 prompt = agent["conversation_config"]["agent"]["prompt"]
 prompt.pop("tools", None)  # API rejects both "tools" and "tool_ids"; keep the IDs
 prompt.setdefault("built_in_tools", {})["end_call"] = {

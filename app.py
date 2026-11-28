@@ -60,6 +60,10 @@ STEPS = [  # (method, path prefix, what to tell the caller), most specific first
 ]
 
 
+def is_form(p):
+    return p in ("/elmfield/bins/missed", "/elmfield/bins/day") or (p.startswith("/elmfield/form/") and p.count("/") == 3)
+
+
 @app.middleware("http")
 async def track_progress(request: Request, call_next):
     p, m = request.url.path, request.method
@@ -69,11 +73,15 @@ async def track_progress(request: Request, call_next):
             t = c.execute("SELECT id, arrived_at, nav_seconds FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
             if t:
                 if t["arrived_at"] is None:  # landing straight on the form (remembered URL) = no navigation needed
-                    direct = m == "GET" and p in ("/elmfield/bins/missed", "/elmfield/bins/day")
+                    direct = m == "GET" and is_form(p)
                     c.execute("UPDATE tasks SET arrived_at=?, nav_seconds=? WHERE id=?", (now, 0.0 if direct else None, t["id"]))
-                elif m == "GET" and p in ("/elmfield/bins/missed", "/elmfield/bins/day") and t["nav_seconds"] is None:
+                elif m == "GET" and is_form(p) and t["nav_seconds"] is None:
                     c.execute("UPDATE tasks SET nav_seconds=? WHERE id=?", (round(now - t["arrived_at"], 1), t["id"]))
-        for meth, prefix, say in STEPS:
+        steps = STEPS
+        if p.startswith("/elmfield/form/"):
+            steps = [("", p, "submitting the form now" if p.endswith("/submit") else
+                      "on the second page of the form" if p.endswith("/step2") else "on the online form, filling in the details")]
+        for meth, prefix, say in steps:
             if (not meth or meth == m) and (p == prefix or p.startswith(prefix)):
                 with db.conn() as c:  # attribute to the most recent running task (one call at a time in the demo)
                     t = c.execute("SELECT id, step FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
@@ -114,12 +122,12 @@ def elm_section(section: str):
                      ("Pest control", "/elmfield/pest-control"), ("Street cleaning", "/elmfield/street-cleaning"),
                      ("Rubbish, waste and recycling", "/elmfield/environment/waste")])
     if section == "report-it":
-        return links("Report it", [("Pothole", "/elmfield/pothole"), ("Broken street light", "/elmfield/street-light"),
-                     ("Fly-tipping", "/elmfield/fly-tipping"), ("Graffiti", "/elmfield/graffiti")])
+        return links("Report it", [("Pothole", "/elmfield/form/pothole"), ("Broken street light", "/elmfield/form/street_light"),
+                     ("Fly-tipping", "/elmfield/form/fly_tipping"), ("Graffiti", "/elmfield/graffiti")])
     if section == "bins":
         return links("Bins and recycling", [("Order a new or replacement bin", "/elmfield/new-bin"),
                      ("Garden waste subscription", "/elmfield/garden-waste"), ("Find your bin collection day", "/elmfield/bins/day"),
-                     ("Report a missed collection", "/elmfield/bins/missed"), ("Book a bulky waste collection", "/elmfield/bins/bulky")])
+                     ("Report a missed collection", "/elmfield/bins/missed"), ("Book a bulky waste collection", "/elmfield/form/bulky_waste")])
     if section == "track":
         return page("Track a report", """<h1>Track a report</h1><form method='post' action='/elmfield/track'>
 <label for='reference'>Reference number</label><input id='reference' name='reference' required><button>Check status</button></form>""", council=True)
@@ -129,9 +137,15 @@ def elm_section(section: str):
 @app.post("/elmfield/track", response_class=HTMLResponse)
 def elm_track(reference: str = Form(...)):
     with db.conn() as c:
-        r = c.execute("SELECT * FROM reports WHERE reference=?", (reference.strip().upper(),)).fetchone()
-    msg = (f"<p id='status'>Status: <b>Received</b>. Missed {html.escape(r['bin_type'])} collection at {html.escape(r['house_number'])}, {html.escape(r['postcode'])}. We will collect within 2 working days.</p>"
-           if r else "<p id='status'>Reference not found.</p>")
+        ref_ = reference.strip().upper()
+        r = c.execute("SELECT * FROM reports WHERE reference=?", (ref_,)).fetchone()
+        cs = c.execute("SELECT * FROM cases WHERE reference=?", (ref_,)).fetchone()
+    if r:
+        msg = f"<p id='status'>Status: <b>Received</b>. Missed {html.escape(r['bin_type'])} collection at {html.escape(r['house_number'])}, {html.escape(r['postcode'])}. We will collect within 2 working days.</p>"
+    elif cs:
+        msg = f"<p id='status'>Status: <b>Received</b>. {html.escape(cs['summary'])}</p>"
+    else:
+        msg = "<p id='status'>Reference not found.</p>"
     return page("Report status", f"<h1>Report status</h1>{msg}<p><a href='/elmfield/track'>Check another</a></p>", council=True)
 
 
@@ -148,6 +162,60 @@ def elm_day(postcode: str = Form(...), house_number: str = Form(...)):
     d = days[sum(map(ord, postcode.upper().replace(" ", ""))) % 5]
     return page("Your collection days", f"""<h1>Collection days for {html.escape(house_number)}, {html.escape(postcode.upper())}</h1>
 <ul><li>General waste: every {d}</li><li>Recycling: every other {d}</li><li>Garden waste: first {d} of the month</li></ul>""", council=True)
+
+
+def next_days(names=("Tuesday", "Thursday", "Saturday")):
+    import datetime as dt
+    out, d = [], dt.date.today()
+    while len(out) < 3:
+        d += dt.timedelta(days=1)
+        if d.strftime("%A") in names:
+            out.append(f"{d.strftime('%A')} {d.day} {d.strftime('%B')}")
+    return out
+
+
+FORMS = {  # key: title, fields (name, label), question (name, text, options), reference prefix, summary template
+    "pothole": ("Report a pothole", [("street", "Street name"), ("postcode", "Postcode"), ("description", "Where exactly is it?")],
+                ("deep", "Is the pothole deeper than 4cm (about the height of a matchbox)?", ["Yes", "No"]), "POT",
+                "Pothole on {street}, {postcode}. Deeper than 4cm: {deep}. An inspector will visit within 5 working days."),
+    "street_light": ("Report a broken street light", [("street", "Street name"), ("postcode", "Postcode"), ("description", "Which light? (e.g. outside number 12)")],
+                     ("fault", "Is the light completely out, or flickering?", ["Completely out", "Flickering", "On during the day"]), "SL",
+                     "Street light fault on {street}, {postcode} ({fault}). Repair within 7 working days."),
+    "fly_tipping": ("Report fly-tipping", [("street", "Street name"), ("postcode", "Postcode"), ("description", "What has been dumped?")],
+                    ("hazard", "Does it include anything hazardous, such as asbestos, chemicals or needles?", ["Yes", "No", "Not sure"]), "FT",
+                    "Fly-tipping on {street}, {postcode}. Hazardous: {hazard}. Clearance within 3 working days."),
+    "bulky_waste": ("Book a bulky waste collection", [("postcode", "Postcode"), ("house_number", "House number"), ("items", "What items need collecting?")],
+                    ("date", "Which collection date suits you?", None), "BW",
+                    "Bulky waste collection of {items} from {house_number}, {postcode} on {date}."),
+}
+
+
+@app.get("/elmfield/form/{key}", response_class=HTMLResponse)
+def form1(key: str):
+    title, fields, q, _, _ = FORMS[key]
+    inputs = "".join(f"<label for='{n}'>{l}</label><input id='{n}' name='{n}' required>" for n, l in fields)
+    return page(title, f"<h1>{title}</h1><p>Step 1 of 2</p><form method='post' action='/elmfield/form/{key}/step2'>{inputs}<button>Continue</button></form>", council=True)
+
+
+@app.post("/elmfield/form/{key}/step2", response_class=HTMLResponse)
+async def form2(key: str, request: Request):
+    title, fields, (qn, qt, opts), _, _ = FORMS[key]
+    f = dict(await request.form())
+    hid = "".join(f"<input type='hidden' name='{n}' value='{html.escape(f.get(n, ''))}'>" for n, _ in fields)
+    radios = "".join(f"<label><input type='radio' name='{qn}' value='{html.escape(o)}' required style='width:auto'> {o}</label>" for o in (opts or next_days()))
+    return page(title, f"<h1>{title}</h1><p>Step 2 of 2</p><form method='post' action='/elmfield/form/{key}/submit'>{hid}"
+                       f"<fieldset><legend><b>{qt}</b></legend>{radios}</fieldset><button>Submit</button></form>", council=True)
+
+
+@app.post("/elmfield/form/{key}/submit", response_class=HTMLResponse)
+async def form3(key: str, request: Request):
+    title, fields, (qn, _, _), prefix, tmpl = FORMS[key]
+    f = {k: str(v) for k, v in (await request.form()).items()}
+    ref = f"{prefix}-{random.randint(10000, 99999)}"
+    summary = tmpl.format(**{n: f.get(n, "") for n, _ in fields}, **{qn: f.get(qn, "")})
+    with db.conn() as c:
+        c.execute("INSERT INTO cases VALUES (?,?,?,?)", (ref, key, summary, time.time()))
+    return page("Received", f"<h1>Thank you. We have received your request.</h1><p id='reference'>Your reference is <b>{ref}</b></p><p>{html.escape(summary)}</p>", council=True)
 
 
 BIN_OPTS = "<option>General waste</option><option>Recycling</option><option>Garden waste</option>"
@@ -211,12 +279,23 @@ def doer_prompt(t, d, extra=""):
                 f"{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
                 "Copy the wording from the page; do not convert it into calendar dates. "
                 "Then a line PATH: <the menu links you clicked, joined by ' > '> and a final line URL: <the full web address of the collection day page where you typed the postcode>."), bool(route)
-    return (f"Go to {base_url()}/elmfield. Find how to report a missed bin collection.{hint} "
-            f"Fill in Postcode = {d['postcode']}, House number = {d['house_number']}, Bin type = {d.get('bin_type') or 'General waste'}. {extra}"
-            "If the form asks a question you do not have an answer for, STOP without guessing and reply with exactly two lines: "
-            "NEEDS_INPUT: <the exact question> and PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '>. "
-            "Otherwise submit the form and reply with exactly two lines: REFERENCE: <reference number> and PATH: <the link texts you clicked from the home page, joined by ' > '>. "
-            "The PATH line is required. Also add a final line URL: <the full web address of the first page of the missed collection form>."), bool(route)
+    goal = GOALS[t["type"]]
+    facts = "; ".join(f"{k.replace('_', ' ').title()} = {v}" for k, v in d.items()
+                      if k in ("street", "postcode", "house_number", "bin_type", "description", "items") and v)
+    if t["type"] == "missed_bin" and not d.get("bin_type"):
+        facts += "; Bin Type = General waste"
+    return (f"Go to {base_url()}/elmfield. Find how to {goal}.{hint} Fill in the form using: {facts}. {extra} "
+            "If the form asks a question you do not have an answer for, STOP without guessing and reply with exactly three lines: "
+            "NEEDS_INPUT: <the exact question, followed by the options shown, if any>, "
+            "PATH: <the link texts you clicked from the home page to reach the form, joined by ' > '>, "
+            "and URL: <the full web address of the first page of the form>. "
+            "Otherwise submit the form and reply with exactly three lines: REFERENCE: <reference number>, PATH: <as above> and URL: <as above>."), bool(route)
+
+
+GOALS = {"missed_bin": "report a missed bin collection", "pothole": "report a pothole", "street_light": "report a broken street light",
+         "fly_tipping": "report fly-tipping (rubbish dumped in the street)", "bulky_waste": "book a bulky waste collection"}
+LABELS = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed bin", "pothole": "Report a pothole",
+          "street_light": "Report a broken street light", "fly_tipping": "Report fly-tipping", "bulky_waste": "Book a bulky waste collection"}
 
 
 def run_h(tid, prompt, field):
@@ -239,8 +318,8 @@ def run_task(tid):
     try:
         t = get_task(tid)
         d = json.loads(t["details_json"])
-        label = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed bin"}.get(t["type"], t["type"])
-        event(tid, "start", f"Request: {label} for {d.get('house_number', '')}, {d.get('postcode', '')}")
+        where = ", ".join(x for x in (d.get("house_number"), d.get("street"), d.get("postcode")) if x)
+        event(tid, "start", f"Request: {LABELS.get(t['type'], t['type'])} for {where}")
         upd(tid, step="opening the council website")
         prompt, used = doer_prompt(t, d)
         upd(tid, used_route=int(used))
@@ -262,7 +341,7 @@ def run_task(tid):
 
         if p.get("needs_input"):
             if p.get("path"):  # learned the route while exploring: remember it so the resumed run goes straight there
-                memory.save_route(SITE, "missed_bin", p["path"], p.get("url", ""))
+                memory.save_route(SITE, t["type"], p["path"], p.get("url", ""))
             event(tid, "ask", f"Agent paused. Asking you: {p['needs_input']}")
             upd(tid, status="needs_input", step="waiting for caller", question=p["needs_input"], path=p.get("path"))
             t0 = time.time()
@@ -289,11 +368,11 @@ def run_task(tid):
         if not cp.get("verified") or cp["not_found"]:
             return handoff(tid, f"Checker could not verify {ref}: {cans[:200]}")
         if p.get("path"):
-            memory.save_route(SITE, "missed_bin", p["path"], p.get("url", ""))
+            memory.save_route(SITE, t["type"], p["path"], p.get("url", ""))
         event(tid, "ok", f"Verified on the council's tracking page: {cp['verified']}")
         event(tid, "memory", "Saved this route to memory for next time")
         event(tid, "done", "Done")
-        upd(tid, status="done", step="done", result=f"Report {ref} verified: {cp['verified']}", finished_at=time.time())
+        upd(tid, status="done", step="done", result=f"{LABELS.get(t['type'], 'Request')} {ref} verified: {cp['verified']}", finished_at=time.time())
     except Exception as e:  # never leave the caller hanging
         log.exception("task failed")
         handoff(tid, f"Error: {e}")
@@ -316,7 +395,7 @@ async def body_of(req: Request) -> dict:
 async def start_task(req: Request):
     b = await body_of(req)
     ttype = b.get("task_type", "missed_bin")
-    if ttype not in ("bin_day", "missed_bin"):
+    if ttype not in LABELS:
         tid = uuid.uuid4().hex[:8]
         with db.conn() as c:
             c.execute("INSERT INTO tasks(id,type,details_json,status,started_at) VALUES (?,?,?,?,?)",

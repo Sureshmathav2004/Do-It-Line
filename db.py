@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS tasks(
 CREATE TABLE IF NOT EXISTS reports(
   reference TEXT PRIMARY KEY, postcode TEXT, house_number TEXT, bin_type TEXT,
   out_by_7am TEXT, created_at REAL);
+CREATE TABLE IF NOT EXISTS cases(
+  reference TEXT PRIMARY KEY, kind TEXT, summary TEXT, created_at REAL);
 CREATE TABLE IF NOT EXISTS events(
   task_id TEXT, at REAL, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS routes(
