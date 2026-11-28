@@ -67,29 +67,34 @@ def is_form(p):
 @app.middleware("http")
 async def track_progress(request: Request, call_next):
     p, m = request.url.path, request.method
+    tagged = request.query_params.get("t")
     if p.startswith("/elmfield"):
         now = time.time()
-        with db.conn() as c:  # navigation timing: first arrival on the site -> first arrival on the task's form
-            t = c.execute("SELECT id, arrived_at, nav_seconds FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
-            if t:
+        tid = tagged or request.cookies.get("doit_task")
+        with db.conn() as c:  # which task is this browser working for? (fallback: the latest running one)
+            t = (c.execute("SELECT id, arrived_at, nav_seconds, step, status FROM tasks WHERE id=?", (tid,)).fetchone() if tid else None) or \
+                c.execute("SELECT id, arrived_at, nav_seconds, step, status FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
+            if t and t["status"] == "working":
+                # navigation timing: first arrival on the site -> first arrival on the task's form
                 if t["arrived_at"] is None:  # landing straight on the form (remembered URL) = no navigation needed
                     direct = m == "GET" and is_form(p)
                     c.execute("UPDATE tasks SET arrived_at=?, nav_seconds=? WHERE id=?", (now, 0.0 if direct else None, t["id"]))
                 elif m == "GET" and is_form(p) and t["nav_seconds"] is None:
                     c.execute("UPDATE tasks SET nav_seconds=? WHERE id=?", (round(now - t["arrived_at"], 1), t["id"]))
-        steps = STEPS
-        if p.startswith("/elmfield/form/"):
-            steps = [("", p, "submitting the form now" if p.endswith("/submit") else
-                      "on the second page of the form" if p.endswith("/step2") else "on the online form, filling in the details")]
-        for meth, prefix, say in steps:
-            if (not meth or meth == m) and (p == prefix or p.startswith(prefix)):
-                with db.conn() as c:  # attribute to the most recent running task (one call at a time in the demo)
-                    t = c.execute("SELECT id, step FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
-                    if t and t["step"] != say:
-                        c.execute("UPDATE tasks SET step=? WHERE id=?", (say, t["id"]))
-                        c.execute("INSERT INTO events VALUES (?,?,?,?)", (t["id"], now, "web", say[0].upper() + say[1:]))
-                break
-    return await call_next(request)
+                steps = STEPS
+                if p.startswith("/elmfield/form/"):
+                    steps = [("", p, "submitting the form now" if p.endswith("/submit") else
+                              "on the second page of the form" if p.endswith("/step2") else "on the online form, filling in the details")]
+                for meth, prefix, say in steps:
+                    if (not meth or meth == m) and (p == prefix or p.startswith(prefix)):
+                        if t["step"] != say:
+                            c.execute("UPDATE tasks SET step=? WHERE id=?", (say, t["id"]))
+                            c.execute("INSERT INTO events VALUES (?,?,?,?)", (t["id"], now, "web", say[0].upper() + say[1:]))
+                        break
+    response = await call_next(request)
+    if tagged and p.startswith("/elmfield"):
+        response.set_cookie("doit_task", tagged, samesite="lax")
+    return response
 
 
 # ---------------------------------------------------------------- Elmfield (fictional council site)
@@ -250,7 +255,22 @@ def elm_missed_submit(postcode: str = Form(...), house_number: str = Form(...), 
 
 
 # ---------------------------------------------------------------- task worker
+class Cancelled(Exception):
+    pass
+
+
+def check_cancel(tid):
+    if (get_task(tid) or {"status": ""})["status"] == "cancelled":
+        raise Cancelled()
+
+
 def upd(tid, **kw):
+    if "status" in kw or "step" in kw:  # a cancelled task stays cancelled
+        cur = get_task(tid)
+        if cur and cur["status"] == "cancelled":
+            kw = {k: v for k, v in kw.items() if k not in ("status", "step")}
+            if not kw:
+                return
     with db.conn() as c:
         c.execute(f"UPDATE tasks SET {', '.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), tid))
 
@@ -268,13 +288,13 @@ def get_task(tid):
 def doer_prompt(t, d, extra="", use_memory=True):
     route = memory.get_route(SITE, t["type"]) if use_memory else None
     if route and route[1]:
-        hint = f" From memory: the page you need is at {route[1]} . Open that address directly instead of clicking through the menus."
+        hint = f" From memory: the page you need is at {route[1].split('?')[0]}?t={t['id']} . Open that address directly instead of clicking through the menus."
     elif route:
         hint = f" Known route (from memory): {route[0]}. Go there directly."
     else:
         hint = ""
     if t["type"] == "bin_day":
-        council = os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield"
+        council = os.environ.get("COUNCIL_URL") or f"{base_url()}/elmfield?t={t['id']}"
         return (f"Go to {council}. Find the bin collection days for postcode {d['postcode']}, house number {d['house_number']}."
                 f"{hint} Reply only with one line per bin: NEXT: <bin type>: <the schedule exactly as written on the page>. "
                 "Copy the wording from the page; do not convert it into calendar dates. "
@@ -284,7 +304,7 @@ def doer_prompt(t, d, extra="", use_memory=True):
                       if k in ("street", "postcode", "house_number", "bin_type", "description", "items") and v)
     if t["type"] == "missed_bin" and not d.get("bin_type"):
         facts += "; Bin Type = General waste"
-    return (f"Go to {base_url()}/elmfield. Find how to {goal}.{hint} Fill in the form using: {facts}. {extra} "
+    return (f"Go to {base_url()}/elmfield?t={t['id']}. Find how to {goal}.{hint} Fill in the form using: {facts}. {extra} "
             "You are acting for a caller on the phone, and you will get follow-up messages in this same conversation. "
             "The ONLY facts you know are the ones listed above. Any other question on the form (yes/no, radio buttons, dates, choices) "
             "is unknown, even if one option seems obvious: never pick an option yourself and never assume 'No'. "
@@ -306,6 +326,7 @@ LABELS = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed b
 
 
 def run_h(tid, prompt, field, keep_alive=0, agent=""):
+    check_cancel(tid)
     s = H.start(prompt, keep_alive=keep_alive, agent=agent)
     upd(tid, **{field: s["id"]}, view_url=s.get("agent_view_url"))
     full = H.wait(s["id"])
@@ -313,17 +334,20 @@ def run_h(tid, prompt, field, keep_alive=0, agent=""):
     upd(tid, agent_seconds=(t["agent_seconds"] or 0) + full["_seconds"])
     ans = H.answer_of(full)
     log.info("H %s answer: %s", field, ans)
+    check_cancel(tid)
     return ans, H.parse(ans)
 
 
 def continue_h(tid, sid, prev_ans, message):
     """Same agent, same browser: send the caller's reply and wait for its next answer."""
+    check_cancel(tid)
     H.send(sid, message)
     full = H.next_turn(sid, prev_ans)
     t = get_task(tid)
     upd(tid, agent_seconds=(t["agent_seconds"] or 0) + full["_seconds"])
     ans = H.answer_of(full)
     log.info("H continue answer: %s", ans)
+    check_cancel(tid)
     return ans, H.parse(ans)
 
 
@@ -333,9 +357,11 @@ def ask_caller(tid, question, wait=300):
     t0 = time.time()
     while time.time() - t0 < wait:
         time.sleep(1)
-        a = get_task(tid)["answer"]
-        if a:
-            return a
+        cur = get_task(tid)
+        if cur["status"] == "cancelled":
+            raise Cancelled()
+        if cur["answer"]:
+            return cur["answer"]
     return None
 
 
@@ -343,6 +369,8 @@ YES = ("yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "please do", "cor
 
 
 def handoff(tid, why):
+    if get_task(tid)["status"] == "cancelled":
+        return
     event(tid, "fail", "Passed to a volunteer, who will call back")
     upd(tid, status="failed", step="handed to volunteer", error=why, finished_at=time.time())
 
@@ -397,6 +425,8 @@ def run_task(tid):
                 if useful(t, p2):
                     return ans2, p2
                 why = "came back without a result"
+            except Cancelled:
+                raise
             except Exception as e:  # e.g. session interrupted, 409/429
                 log.warning("continue failed: %s", e)
                 why = "lost its browser session"
@@ -447,7 +477,7 @@ def run_task(tid):
         ref = p["reference"].split()[0].strip(".,")
         event(tid, "ok", f"Form submitted. Reference {ref}")
         upd(tid, reference=ref, path=p.get("path"), step="handing over to a second agent to double-check the report")
-        check_prompt = (f"Go to {base_url()}/elmfield/track. Enter reference {ref} exactly and check its status. "
+        check_prompt = (f"Go to {base_url()}/elmfield/track?t={tid}. Enter reference {ref} exactly and check its status. "
                         "Reply only: VERIFIED: <the status text shown> or NOT_FOUND.")
         event(tid, "check", "Second H agent is independently checking the reference")
         cans, cp = run_h(tid, check_prompt, "h_checker_session")
@@ -463,6 +493,8 @@ def run_task(tid):
         event(tid, "memory", "Saved this route to memory for next time")
         event(tid, "done", "Done")
         upd(tid, status="done", step="done", result=f"{LABELS.get(t['type'], 'Request')} {ref} verified: {cp['verified']}", finished_at=time.time())
+    except Cancelled:
+        log.info("task %s cancelled by caller", tid)
     except Exception as e:  # never leave the caller hanging
         log.exception("task failed")
         handoff(tid, f"Error: {e}")
@@ -515,7 +547,29 @@ async def check_task(req: Request):
         out.update(result=t["result"], reference=t["reference"])
     if t["status"] == "failed":
         out["say"] = "I couldn't finish this one, so I've passed it to a volunteer who will call you back."
+    if t["status"] == "cancelled":
+        out["say"] = "That task is cancelled. Nothing was sent to the council."
     return out
+
+
+@app.post("/tools/cancel_task")
+async def cancel_task(req: Request):
+    b = await body_of(req)
+    t = get_task(b.get("task_id", ""))
+    if not t:
+        return {"status": "failed", "say": "I couldn't find that task."}
+    if t["status"] in ("done", "failed", "cancelled"):
+        return {"status": t["status"], "say": "That task has already finished." + (f" Its reference is {t['reference']}." if t["reference"] else "")}
+    if t["reference"]:  # the form went in before the caller said stop: be honest about it
+        return {"status": t["status"], "say": f"I'm sorry, the form was already submitted, so it can't be cancelled from here. "
+                                              f"The reference is {t['reference']}. A volunteer can ask the council to withdraw it."}
+    with db.conn() as c:
+        c.execute("UPDATE tasks SET status='cancelled', step='cancelled by caller', finished_at=? WHERE id=?", (time.time(), t["id"]))
+    event(t["id"], "fail", "Cancelled by the caller. Nothing was submitted")
+    for sid in (t["h_doer_session"], t["h_checker_session"]):
+        if sid:
+            H.close(sid)
+    return {"status": "cancelled", "say": "Done, I've stopped. Nothing was sent to the council."}
 
 
 @app.post("/tools/answer_task")
@@ -575,9 +629,13 @@ def clear_memory():
 
 
 @app.get("/api/live")
-def api_live():
+def api_live(task: str = ""):
     with db.conn() as c:
-        t = c.execute("SELECT * FROM tasks ORDER BY started_at DESC LIMIT 1").fetchone()
+        active = [dict(r) for r in c.execute(
+            "SELECT id, type, status, started_at FROM tasks WHERE status IN ('working','needs_input') "
+            "OR started_at > ? ORDER BY started_at DESC LIMIT 6", (time.time() - 600,))]
+        t = (c.execute("SELECT * FROM tasks WHERE id=?", (task,)).fetchone() if task else None) or \
+            c.execute("SELECT * FROM tasks ORDER BY started_at DESC LIMIT 1").fetchone()
         if not t:
             return {"task": None}
         ev = [dict(e) for e in c.execute("SELECT at, kind, text FROM events WHERE task_id=? ORDER BY at, rowid", (t["id"],))]
@@ -589,7 +647,7 @@ def api_live():
     d["elapsed"] = round(end - (d["started_at"] or end))
     for e in ev:
         e["t"] = round(e["at"] - (d["started_at"] or e["at"]))
-    return {"task": d, "events": ev, "first_visit": dict(cold) if cold else None}
+    return {"task": d, "events": ev, "first_visit": dict(cold) if cold else None, "active": active}
 
 
 @app.get("/call", response_class=HTMLResponse)

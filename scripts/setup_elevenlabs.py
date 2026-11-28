@@ -40,6 +40,8 @@ TOOLS = [
     ("answer_task", "Send the caller's answer to a question the website asked (when check_task returned needs_input).",
      {"task_id": prop("The task_id returned by start_task"), "answer": prop("The caller's answer, e.g. Yes or No")},
      ["task_id", "answer"]),
+    ("cancel_task", "Stop a running task when the caller says cancel, stop, never mind or changes their mind.",
+     {"task_id": prop("The task_id returned by start_task")}, ["task_id"]),
 ]
 
 PROMPT = """You are Do-It Line, a kind, patient assistant who gets council tasks done online for people who can't easily use websites.

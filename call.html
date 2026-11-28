@@ -30,7 +30,10 @@
   .head h2{margin:0;font-size:22px;font-weight:600;flex:1;min-width:240px}
   .pill{padding:4px 10px;border-radius:999px;font-size:13px;font-weight:600}
   .p-working{background:var(--accent-soft);color:var(--accent)} .p-needs_input{background:var(--wait-soft);color:var(--wait)}
-  .p-done{background:var(--ok-soft);color:var(--ok)} .p-failed{background:var(--fail-soft);color:var(--fail)}
+  .p-done{background:var(--ok-soft);color:var(--ok)} .p-failed,.p-cancelled{background:var(--fail-soft);color:var(--fail)}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap}.tabs:empty{display:none}
+  .tab{border:1px solid var(--n3);background:var(--n0);border-radius:999px;padding:6px 12px;font-size:13px;cursor:pointer;color:var(--n6)}
+  .tab.sel{border-color:var(--accent);color:var(--accent);font-weight:600}.tab .s{color:var(--n5);font-weight:400}
   .timer{font-variant-numeric:tabular-nums;color:var(--n5);font-size:15px}
   .sub{color:var(--n5);font-size:14px;margin-top:6px}
 
@@ -106,6 +109,7 @@
   </section>
 
   <section class="right">
+    <div class="tabs" id="tabs"></div>
     <div class="card">
       <div class="head"><h2 id="title">Waiting for a call</h2><span class="pill" id="pill" style="display:none"></span><span class="timer" id="timer"></span></div>
       <div class="sub" id="sub">Start a call and this page follows the agents live.</div>
@@ -151,7 +155,9 @@
 <script>
 const LABEL={bin_day:"Find bin collection day",missed_bin:"Report a missed bin",pothole:"Report a pothole",
   street_light:"Report a broken street light",fly_tipping:"Report fly-tipping",bulky_waste:"Book a bulky waste collection"};
-const STATUS={working:"Working",needs_input:"Asking the caller",done:"Done",failed:"Passed to a volunteer"};
+const STATUS={working:"Working",needs_input:"Asking the caller",done:"Done",failed:"Passed to a volunteer",cancelled:"Cancelled"};
+let pinned="";
+function pick(id){ pinned=(pinned===id?"":id); lastKey=""; tick(); }
 const STAGES=[["voice","Caller","Voice agent"],["doer","Does the task","H browser agent"],["ask","Asks the caller","If the form needs it"],
               ["check","Checks the result","Second H agent"],["memory","Remembers","Route for next time"],["done","Tells the caller","Voice agent"]];
 // page names the progress events refer to, in site order
@@ -203,8 +209,10 @@ function trail(t,ev){
 }
 
 async function tick(){
-  let j; try{ j=await (await fetch("/api/live",{cache:"no-store"})).json(); }catch(e){ return; }
+  let j; try{ j=await (await fetch("/api/live"+(pinned?"?task="+pinned:""),{cache:"no-store"})).json(); }catch(e){ return; }
   const t=j.task; if(!t) return; const ev=j.events||[]; const d=t.details||{};
+  const act=j.active||[];
+  $("tabs").innerHTML = act.length>1 ? act.map(a=>`<button class="tab${a.id===t.id?" sel":""}" onclick="pick('${a.id}')">${esc(LABEL[a.type]||a.type)} <span class="s">· ${esc(STATUS[a.status]||a.status)}</span></button>`).join("") : "";
   $("title").textContent=LABEL[t.type]||t.type;
   $("sub").textContent=[d.house_number,d.street,d.postcode].filter(Boolean).join(", ")+(t.used_route?" · using a remembered route":" · first visit to this website");
   const pill=$("pill"); pill.style.display=""; pill.className="pill p-"+t.status; pill.textContent=STATUS[t.status]||t.status;

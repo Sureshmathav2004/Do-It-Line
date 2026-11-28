@@ -48,7 +48,7 @@ prompt.setdefault("built_in_tools", {})["end_call"] = {
     "params": {"system_tool_type": "end_call"}}
 prompt["prompt"] = BASE_PROMPT.replace("Then call check_task about every 10 seconds, saying a short reassuring line in between (e.g. \"Still working on it, the website is loading\").",
                                        "Then keep checking progress as described below.") + WAITING + \
-                   (prompt["prompt"][prompt["prompt"].index("\nLanguages:"):] if "\nLanguages:" in prompt["prompt"] else "")
+                   next((prompt["prompt"][prompt["prompt"].index(m):] for m in ("\nCancelling:", "\nLanguages:") if m in prompt["prompt"]), "")
 patch = {"conversation_config": {"agent": {"prompt": prompt}, "turn": {"turn_timeout": 12}}}
 r = httpx.patch(f"{API}/agents/{AID}", headers=H, json=patch, timeout=30)
 print(r.status_code, r.text[:200])
