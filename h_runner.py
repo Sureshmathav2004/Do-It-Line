@@ -5,7 +5,10 @@ import httpx
 BASE = os.environ.get("HAI_BASE_URL", "https://agp.eu.hcompany.ai/api/v2").rstrip("/")
 AGENT = os.environ.get("HAI_AGENT", "h/web-surfer-flash")
 STRONG_AGENT = "h/web-surfer-pro"  # used for retries
-STALL_SECONDS = 75  # no new agent step for this long while "running" = stuck (e.g. a reply loop) -> give up early
+NUDGE_SECONDS = 40  # no new agent step for this long while "running" = probably stuck in a reply loop -> nudge it
+STALL_SECONDS = 60  # still no new step ~20 s after the nudge -> give up (nudges rarely break the reply loop)
+NUDGE = ("You seem to be stuck sending your reply. Stop and reply now, with nothing else first, in the exact format your "
+         "instructions asked for: a line starting NEEDS_INPUT:, CONFIRM:, REFERENCE:, NEXT: or VERIFIED: (whichever applies).")
 TERMINAL = {"completed", "failed", "timed_out", "interrupted", "idle"}
 
 
@@ -30,10 +33,11 @@ def send(session_id: str, message: str) -> None:
     r.raise_for_status()
 
 
-def _poll(session_id: str, finished, max_seconds: int, on_tick=None) -> dict:
-    """Poll until finished(state, full) is true, the session ends, or it stalls (no new step for STALL_SECONDS)."""
+def _poll(session_id: str, finished, max_seconds: int, on_tick=None, on_nudge=None) -> dict:
+    """Poll until finished(state, full) is true, the session ends, or it stalls.
+    A stalled agent is first nudged with a message; only if it stays stuck is the session closed."""
     t0 = last_change = time.time()
-    last_steps, stalled = None, False
+    last_steps, stalled, nudged = None, False, False
     while time.time() - t0 < max_seconds:
         time.sleep(3)
         st = httpx.get(f"{BASE}/sessions/{session_id}/status", headers=_h(), timeout=30).json()
@@ -49,20 +53,31 @@ def _poll(session_id: str, finished, max_seconds: int, on_tick=None) -> dict:
             full = httpx.get(f"{BASE}/sessions/{session_id}", headers=_h(), timeout=30).json()
             if finished(state, full):
                 full["_seconds"] = round(time.time() - t0, 1)
+                full["_nudged"] = nudged
                 return full
-        if state == "running" and time.time() - last_change > STALL_SECONDS:
+        quiet = time.time() - last_change
+        if state == "running" and quiet > NUDGE_SECONDS and not nudged:
+            nudged = True
+            try:
+                send(session_id, NUDGE)
+                if on_nudge:
+                    on_nudge()
+            except Exception:
+                pass
+        if state == "running" and quiet > STALL_SECONDS:
             stalled = True
             close(session_id)
             break
     full = httpx.get(f"{BASE}/sessions/{session_id}", headers=_h(), timeout=30).json()
     full["_seconds"] = round(time.time() - t0, 1)
     full["_stalled"] = stalled
+    full["_nudged"] = nudged
     return full
 
 
-def next_turn(session_id: str, prev_answer: str, max_seconds: int = 300) -> dict:
+def next_turn(session_id: str, prev_answer: str, max_seconds: int = 300, on_nudge=None) -> dict:
     """After send(): wait until the agent has produced a NEW answer."""
-    return _poll(session_id, lambda s, f: bool(answer_of(f)) and answer_of(f) != prev_answer, max_seconds)
+    return _poll(session_id, lambda s, f: bool(answer_of(f)) and answer_of(f) != prev_answer, max_seconds, on_nudge=on_nudge)
 
 
 def close(session_id: str) -> None:
@@ -72,8 +87,8 @@ def close(session_id: str) -> None:
         pass
 
 
-def wait(session_id: str, max_seconds: int = 300, on_tick=None) -> dict:
-    return _poll(session_id, lambda s, f: True, max_seconds, on_tick)
+def wait(session_id: str, max_seconds: int = 300, on_tick=None, on_nudge=None) -> dict:
+    return _poll(session_id, lambda s, f: True, max_seconds, on_tick, on_nudge)
 
 
 def answer_of(full: dict) -> str:

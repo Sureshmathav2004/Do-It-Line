@@ -325,11 +325,17 @@ LABELS = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed b
           "street_light": "Report a broken street light", "fly_tipping": "Report fly-tipping", "bulky_waste": "Book a bulky waste collection"}
 
 
+STALLED = {}  # task id -> did the last agent run stall (stuck replying) rather than come back empty?
+
+
 def run_h(tid, prompt, field, keep_alive=0, agent=""):
     check_cancel(tid)
     s = H.start(prompt, keep_alive=keep_alive, agent=agent)
     upd(tid, **{field: s["id"]}, view_url=s.get("agent_view_url"))
-    full = H.wait(s["id"])
+    full = H.wait(s["id"], on_nudge=lambda: event(tid, "nudge", "The agent seemed stuck sending its reply, so I nudged it"))
+    STALLED[tid] = bool(full.get("_stalled"))
+    if full.get("_nudged"):
+        log.info("NUDGE %s: %s", field, "worked" if not full.get("_stalled") and H.answer_of(full) else "did not work")
     t = get_task(tid)
     upd(tid, agent_seconds=(t["agent_seconds"] or 0) + full["_seconds"])
     ans = H.answer_of(full)
@@ -342,7 +348,9 @@ def continue_h(tid, sid, prev_ans, message):
     """Same agent, same browser: send the caller's reply and wait for its next answer."""
     check_cancel(tid)
     H.send(sid, message)
-    full = H.next_turn(sid, prev_ans)
+    full = H.next_turn(sid, prev_ans, on_nudge=lambda: event(tid, "nudge", "The agent seemed stuck sending its reply, so I nudged it"))
+    if full.get("_nudged"):
+        log.info("NUDGE continue: %s", "worked" if not full.get("_stalled") and H.answer_of(full) != prev_ans else "did not work")
     t = get_task(tid)
     upd(tid, agent_seconds=(t["agent_seconds"] or 0) + full["_seconds"])
     ans = H.answer_of(full)
@@ -398,10 +406,14 @@ def run_task(tid):
         # Retry 1: the first attempt came back empty-handed -> one fresh agent (and drop the remembered route, it may be stale)
         if not useful(t, p):
             H.close(get_task(tid)["h_doer_session"])
-            event(tid, "retry", "First attempt " + ("got stuck" if get_task(tid)["step"] else "didn't finish") +
-                  ". Retrying once with a fresh, stronger agent" + (", ignoring the remembered route" if used else ""))
+            stuck = STALLED.get(tid, False)
+            # stuck while replying = the route was fine, keep memory; came back empty = the route may be stale, drop it
+            keep_memory = stuck
+            event(tid, "retry", ("First attempt got stuck sending its reply" if stuck else "First attempt didn't finish") +
+                  ". Retrying once with a fresh, stronger agent" +
+                  (", going straight to the remembered form" if keep_memory and used else ", ignoring the remembered route" if used else ""))
             upd(tid, step="retrying with a fresh agent")
-            prompt, _ = doer_prompt(t, d, use_memory=False)
+            prompt, _ = doer_prompt(t, d, use_memory=keep_memory)
             ans, p = run_h(tid, prompt, "h_doer_session", keep_alive=keep, agent=H.STRONG_AGENT)
             if not useful(t, p):
                 return handoff(tid, f"Two attempts failed. Agent said: {ans[:200]}")
