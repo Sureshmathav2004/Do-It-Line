@@ -76,7 +76,10 @@ async def track_progress(request: Request, call_next):
         for meth, prefix, say in STEPS:
             if (not meth or meth == m) and (p == prefix or p.startswith(prefix)):
                 with db.conn() as c:  # attribute to the most recent running task (one call at a time in the demo)
-                    c.execute("UPDATE tasks SET step=? WHERE id=(SELECT id FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1)", (say,))
+                    t = c.execute("SELECT id, step FROM tasks WHERE status='working' ORDER BY started_at DESC LIMIT 1").fetchone()
+                    if t and t["step"] != say:
+                        c.execute("UPDATE tasks SET step=? WHERE id=?", (say, t["id"]))
+                        c.execute("INSERT INTO events VALUES (?,?,?,?)", (t["id"], now, "web", say[0].upper() + say[1:]))
                 break
     return await call_next(request)
 
@@ -184,6 +187,11 @@ def upd(tid, **kw):
         c.execute(f"UPDATE tasks SET {', '.join(k + '=?' for k in kw)} WHERE id=?", (*kw.values(), tid))
 
 
+def event(tid, kind, text):
+    with db.conn() as c:
+        c.execute("INSERT INTO events VALUES (?,?,?,?)", (tid, time.time(), kind, text))
+
+
 def get_task(tid):
     with db.conn() as c:
         return c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
@@ -223,6 +231,7 @@ def run_h(tid, prompt, field):
 
 
 def handoff(tid, why):
+    event(tid, "fail", "Passed to a volunteer, who will call back")
     upd(tid, status="failed", step="handed to volunteer", error=why, finished_at=time.time())
 
 
@@ -230,9 +239,14 @@ def run_task(tid):
     try:
         t = get_task(tid)
         d = json.loads(t["details_json"])
+        label = {"bin_day": "Find bin collection day", "missed_bin": "Report a missed bin"}.get(t["type"], t["type"])
+        event(tid, "start", f"Request: {label} for {d.get('house_number', '')}, {d.get('postcode', '')}")
         upd(tid, step="opening the council website")
         prompt, used = doer_prompt(t, d)
         upd(tid, used_route=int(used))
+        event(tid, "memory" if used else "info", "Memory: I know this website, going straight to the form" if used
+              else "First visit to this website: the agent will explore the menus")
+        event(tid, "web", "H agent is opening the council website")
         ans, p = run_h(tid, prompt, "h_doer_session")
 
         if t["type"] == "bin_day":
@@ -240,11 +254,16 @@ def run_task(tid):
                 return handoff(tid, f"No collection days found. Agent said: {ans[:200]}")
             if p.get("path"):
                 memory.save_route(SITE, "bin_day", p["path"], p.get("url", ""))
+            event(tid, "ok", "Found the collection days")
+            if p.get("path"):
+                event(tid, "memory", "Saved this route to memory for next time")
+            event(tid, "done", "Done")
             return upd(tid, status="done", step="done", result="; ".join(p["next"]), path=p.get("path"), finished_at=time.time())
 
         if p.get("needs_input"):
             if p.get("path"):  # learned the route while exploring: remember it so the resumed run goes straight there
                 memory.save_route(SITE, "missed_bin", p["path"], p.get("url", ""))
+            event(tid, "ask", f"Agent paused. Asking you: {p['needs_input']}")
             upd(tid, status="needs_input", step="waiting for caller", question=p["needs_input"], path=p.get("path"))
             t0 = time.time()
             while time.time() - t0 < 300:
@@ -255,19 +274,25 @@ def run_task(tid):
             else:
                 return handoff(tid, "Caller did not answer the question")
             upd(tid, status="working", step="going back to finish the form with your answer")
+            event(tid, "web", "H agent is going back to finish the form with your answer")
             prompt, _ = doer_prompt(t, d, extra=f"When the form asks '{p['needs_input']}', the answer is: {a}.")
             ans, p = run_h(tid, prompt, "h_doer_session")
 
         if not p.get("reference"):
             return handoff(tid, f"No reference returned. Agent said: {ans[:200]}")
         ref = p["reference"].split()[0].strip(".,")
+        event(tid, "ok", f"Form submitted. Reference {ref}")
         upd(tid, reference=ref, path=p.get("path"), step="handing over to a second agent to double-check the report")
+        event(tid, "check", "Second H agent is independently checking the reference")
         cans, cp = run_h(tid, f"Go to {base_url()}/elmfield/track. Enter reference {ref} and check its status. "
                               "Reply only: VERIFIED: <the status text shown> or NOT_FOUND.", "h_checker_session")
         if not cp.get("verified") or cp["not_found"]:
             return handoff(tid, f"Checker could not verify {ref}: {cans[:200]}")
         if p.get("path"):
             memory.save_route(SITE, "missed_bin", p["path"], p.get("url", ""))
+        event(tid, "ok", f"Verified on the council's tracking page: {cp['verified']}")
+        event(tid, "memory", "Saved this route to memory for next time")
+        event(tid, "done", "Done")
         upd(tid, status="done", step="done", result=f"Report {ref} verified: {cp['verified']}", finished_at=time.time())
     except Exception as e:  # never leave the caller hanging
         log.exception("task failed")
@@ -328,6 +353,7 @@ async def check_task(req: Request):
 async def answer_task(req: Request):
     b = await body_of(req)
     upd(b.get("task_id", ""), answer=str(b.get("answer", "")).strip())
+    event(b.get("task_id", ""), "answer", f"You answered: {str(b.get('answer', '')).strip()}")
     return {"status": "working", "say": "Thank you, I'll carry on."}
 
 
@@ -379,14 +405,28 @@ def clear_memory():
     return RedirectResponse("/dashboard", status_code=303)
 
 
+@app.get("/api/live")
+def api_live():
+    with db.conn() as c:
+        t = c.execute("SELECT * FROM tasks ORDER BY started_at DESC LIMIT 1").fetchone()
+        if not t:
+            return {"task": None}
+        ev = [dict(e) for e in c.execute("SELECT at, kind, text FROM events WHERE task_id=? ORDER BY at, rowid", (t["id"],))]
+        cold = c.execute("SELECT agent_seconds, nav_seconds FROM tasks WHERE type=? AND used_route=0 AND status='done' "
+                         "ORDER BY started_at DESC LIMIT 1", (t["type"],)).fetchone()
+    d = dict(t)
+    d["details"] = json.loads(d.pop("details_json") or "{}")
+    end = d["finished_at"] or time.time()
+    d["elapsed"] = round(end - (d["started_at"] or end))
+    for e in ev:
+        e["t"] = round(e["at"] - (d["started_at"] or e["at"]))
+    return {"task": d, "events": ev, "first_visit": dict(cold) if cold else None}
+
+
 @app.get("/call", response_class=HTMLResponse)
 def call():
-    aid = os.environ.get("ELEVENLABS_AGENT_ID", "")
-    widget = (f"<elevenlabs-convai agent-id='{html.escape(aid)}'></elevenlabs-convai>"
-              "<script src='https://unpkg.com/@elevenlabs/convai-widget-embed' async type='text/javascript'></script>"
-              if aid else "<p class='bad'>Set ELEVENLABS_AGENT_ID in .env and restart.</p>")
-    return page("Do-It Line", "<h1>Do-It Line</h1><p style='font-size:22px'>Say what you need done. We do it on the website for you.</p>"
-                              "<p>Try: <i>\"When is my bin collection?\"</i> or <i>\"My bin wasn't collected.\"</i></p>" + widget)
+    tpl = Path(__file__).with_name("call.html").read_text(encoding="utf-8")
+    return HTMLResponse(tpl.replace("{{AGENT_ID}}", html.escape(os.environ.get("ELEVENLABS_AGENT_ID", ""))))
 
 
 @app.get("/")

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Do-It Line</title>
+<style>
+  :root{--navy:#14324f;--blue:#2563eb;--ink:#13202e;--muted:#5b6b7c;--line:#e3e8ef;--bg:#f4f6fa;
+        --ok:#15803d;--okbg:#e8f6ee;--ask:#b45309;--askbg:#fff4e0;--mem:#6d28d9;--membg:#f1ebff;--fail:#b42318;--failbg:#fdecea}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,"Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)}
+  .wrap{display:grid;grid-template-columns:minmax(300px,420px) 1fr;min-height:100vh}
+  .left{background:var(--navy);color:#fff;padding:40px 32px;display:flex;flex-direction:column;gap:22px}
+  .brand{font-size:34px;font-weight:800;letter-spacing:-.5px}
+  .tag{font-size:20px;line-height:1.45;color:#d6e2ef}
+  .try{background:rgba(255,255,255,.08);border-radius:12px;padding:16px 18px;font-size:16px;line-height:1.7}
+  .try b{color:#fff}.try i{color:#ffd78a;font-style:normal}
+  .how{font-size:14px;color:#b9c9da;line-height:1.6}
+  .callhint{margin-top:auto;font-size:15px;color:#ffd78a}
+  .right{padding:32px 36px;display:flex;flex-direction:column;gap:18px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px 22px}
+  .head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .head h2{margin:0;font-size:22px;flex:1;min-width:220px}
+  .pill{padding:5px 12px;border-radius:99px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.4px}
+  .p-working{background:#e8efff;color:var(--blue)} .p-needs_input{background:var(--askbg);color:var(--ask)}
+  .p-done{background:var(--okbg);color:var(--ok)} .p-failed{background:var(--failbg);color:var(--fail)}
+  .timer{font-variant-numeric:tabular-nums;color:var(--muted);font-size:15px}
+  .badge{display:inline-flex;gap:8px;align-items:center;padding:8px 12px;border-radius:10px;font-size:14px;font-weight:600;margin-top:12px}
+  .b-mem{background:var(--membg);color:var(--mem)} .b-first{background:#eef2f7;color:var(--muted)}
+  .ask{background:var(--askbg);border:2px solid #f5b54a;border-radius:14px;padding:18px 22px;font-size:20px;display:none}
+  .ask small{display:block;font-size:13px;font-weight:700;color:var(--ask);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px}
+  ol.tl{list-style:none;margin:0;padding:0}
+  ol.tl li{display:grid;grid-template-columns:34px 1fr auto;gap:10px;align-items:start;padding:9px 0;border-bottom:1px solid var(--line);font-size:16px;animation:in .35s ease}
+  ol.tl li:last-child{border-bottom:0}
+  @keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .ic{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:700}
+  .k-start .ic{background:#e8efff;color:var(--blue)} .k-web .ic{background:#eef2f7;color:var(--navy)}
+  .k-ask .ic{background:var(--askbg);color:var(--ask)} .k-answer .ic{background:var(--askbg);color:var(--ask)}
+  .k-ok .ic,.k-done .ic{background:var(--okbg);color:var(--ok)} .k-check .ic{background:#e6f4f8;color:#0e7490}
+  .k-memory .ic{background:var(--membg);color:var(--mem)} .k-info .ic{background:#eef2f7;color:var(--muted)}
+  .k-fail .ic{background:var(--failbg);color:var(--fail)}
+  .k-done{font-weight:700}
+  .t{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;padding-top:4px}
+  .live li:last-child .ic{box-shadow:0 0 0 0 rgba(37,99,235,.5);animation:pulse 1.4s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(37,99,235,.45)}70%{box-shadow:0 0 0 10px rgba(37,99,235,0)}100%{box-shadow:0 0 0 0 rgba(37,99,235,0)}}
+  .receipt{display:none;border:2px solid var(--ok);background:linear-gradient(#fff,#f6fcf8)}
+  .receipt h3{margin:0 0 8px;color:var(--ok);font-size:18px}
+  .result{font-size:19px;line-height:1.5}
+  .ref{font-size:34px;font-weight:800;letter-spacing:2px;margin:6px 0}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}
+  .stat{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:130px}
+  .stat b{display:block;font-size:22px}.stat span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .btns{display:flex;gap:10px;flex-wrap:wrap}
+  .btn{display:inline-block;padding:10px 16px;border-radius:10px;text-decoration:none;font-weight:600;font-size:15px;border:1px solid var(--line);color:var(--ink);background:#fff}
+  .btn.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .empty{color:var(--muted);font-size:17px}
+  .sponsors{font-size:12px;color:#9fb3c8;letter-spacing:.3px}
+  @media (max-width:820px){.wrap{grid-template-columns:1fr}.right{padding:18px 16px}.left{padding:28px 18px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="left">
+    <div class="brand">Do-It Line</div>
+    <div class="tag">Say what you need done online.<br>An AI agent does it on the website for you, checks it, and tells you the result.</div>
+    <div class="try"><b>Try saying:</b><br><i>"When is my bin collection?"</i><br><i>"My bin wasn't collected."</i><br>
+      <span style="font-size:14px;color:#b9c9da">Demo address: postcode EL1 2AB, house 12</span></div>
+    <div class="how">1. The voice agent takes your request<br>2. An H computer-use agent works the council website<br>
+      3. If the form asks something, it asks you<br>4. A second agent verifies the result<br>5. It remembers the way for next time</div>
+    <div class="callhint">Press the call button at the bottom right to start talking &#8600;</div>
+    <div class="sponsors">ElevenLabs Agents · H Company Agents API</div>
+  </section>
+
+  <section class="right">
+    <div class="card" id="statusCard">
+      <div class="head"><h2 id="title">Waiting for a call…</h2><span class="pill" id="pill" style="display:none"></span><span class="timer" id="timer"></span></div>
+      <div id="badge"></div>
+    </div>
+
+    <div class="ask" id="ask"><small>The agent paused and is asking the caller</small><span id="askq"></span></div>
+
+    <div class="card receipt" id="receipt">
+      <h3>&#10003; Done and verified</h3>
+      <div class="ref" id="ref"></div>
+      <div class="result" id="result"></div>
+      <div class="stats" id="stats"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:700;margin-bottom:6px">What the agents are doing</div>
+      <ol class="tl" id="tl"><li class="empty" style="display:block;border:0">Live steps will appear here as soon as a task starts.</li></ol>
+    </div>
+
+    <div class="btns">
+      <a class="btn primary" id="watch" href="#" target="_blank" style="display:none">&#9654; Watch the agent's browser</a>
+      <a class="btn" href="/elmfield" target="_blank">Open the council website</a>
+      <a class="btn" href="/dashboard" target="_blank">Dashboard</a>
+      <a class="btn" href="/volunteers" target="_blank">Volunteer queue</a>
+    </div>
+  </section>
+</div>
+
+<elevenlabs-convai agent-id="{{AGENT_ID}}"></elevenlabs-convai>
+<script src="https://unpkg.com/@elevenlabs/convai-widget-embed" async type="text/javascript"></script>
+<script>
+const ICON={start:"&#9742;",web:"&#127760;",ask:"?",answer:"&#128172;",ok:"&#10003;",check:"&#128269;",memory:"&#129504;",info:"i",fail:"!",done:"&#9733;"};
+const LABEL={bin_day:"Find bin collection day",missed_bin:"Report a missed bin"};
+const STATUS={working:"Working",needs_input:"Asking caller",done:"Done",failed:"Passed to volunteer"};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id);
+let lastKey="";
+async function tick(){
+  let j; try{ j=await (await fetch("/api/live",{cache:"no-store"})).json(); }catch(e){ return; }
+  const t=j.task; if(!t) return;
+  const d=t.details||{};
+  $("title").textContent=(LABEL[t.type]||t.type)+(d.postcode?` · ${d.house_number||""} ${d.postcode}`:"");
+  const pill=$("pill"); pill.style.display=""; pill.className="pill p-"+t.status; pill.textContent=STATUS[t.status]||t.status;
+  $("timer").textContent=t.elapsed+" s";
+  $("badge").innerHTML = t.used_route
+    ? `<span class="badge b-mem">&#129504; Remembered this website: going straight to the form</span>`
+    : `<span class="badge b-first">First visit to this website: exploring the menus</span>`;
+  const ask=$("ask"); if(t.status==="needs_input"){ ask.style.display="block"; $("askq").textContent=t.question; } else ask.style.display="none";
+  const w=$("watch"); if(t.view_url){ w.href=t.view_url; w.style.display=""; }
+  const key=t.id+":"+j.events.length+":"+t.status;
+  if(key!==lastKey){
+    lastKey=key;
+    const tl=$("tl"); tl.className="tl"+(t.status==="working"||t.status==="needs_input"?" live":"");
+    tl.innerHTML=j.events.map(e=>`<li class="k-${e.kind}"><span class="ic">${ICON[e.kind]||"•"}</span><span>${esc(e.text)}</span><span class="t">${e.t}s</span></li>`).join("");
+  }
+  const r=$("receipt");
+  if(t.status==="done"){
+    r.style.display="block";
+    $("ref").textContent=t.reference||"";
+    $("result").innerHTML=esc(t.result).split("; ").join("<br>");
+    const stats=[`<div class="stat"><b>${t.elapsed} s</b><span>Total time</span></div>`,
+                 `<div class="stat"><b>${Math.round(t.agent_seconds||0)} s</b><span>Agent time</span></div>`];
+    if(t.reference) stats.push(`<div class="stat"><b>&#10003; Yes</b><span>Verified by 2nd agent</span></div>`);
+    if(t.used_route && j.first_visit) stats.push(`<div class="stat"><b>${Math.round(j.first_visit.agent_seconds)} s &rarr; ${Math.round(t.agent_seconds)} s</b><span>First visit &rarr; with memory</span></div>`);
+    $("stats").innerHTML=stats.join("");
+  } else r.style.display="none";
+}
+tick(); setInterval(tick,1500);
+</script>
+</body>
+</html>
